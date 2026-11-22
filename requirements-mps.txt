@@ -1,0 +1,3 @@
+# Apple Silicon (MPS) environment for lm_train.py. CUDA machines use requirements.txt instead.
+# Install:  uv pip install -r requirements-mps.txt
+torch==2.14.1

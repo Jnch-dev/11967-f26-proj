@@ -1,0 +1,3 @@
+[submodule "external/g2pM"]
+	path = external/g2pM
+	url = https://github.com/kakaobrain/g2pM.git
