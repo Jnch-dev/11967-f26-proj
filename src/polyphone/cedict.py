@@ -29,10 +29,14 @@ def load_cedict(path):
     return entries
 
 
-def dictionary_context(char, readings):
+def dictionary_lines(char, readings):
     if not readings:
-        return ""
-    lines = ["<RAG>", f"词典参考（{char}）："]
+        return []
+    lines = [f"词典参考（{char}）："]
     lines.extend(f"{pinyin} — {'; '.join(senses)}" for pinyin, senses in sorted(readings.items()))
-    lines.append("</RAG>")
-    return "\n".join(lines) + "\n"
+    return lines
+
+
+def dictionary_context(char, readings):
+    lines = dictionary_lines(char, readings)
+    return "\n".join(["<RAG>", *lines, "</RAG>"]) + "\n" if lines else ""

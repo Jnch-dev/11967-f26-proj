@@ -1,4 +1,6 @@
 """Batched, text-only inference for chat models."""
+import time
+
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 
@@ -24,14 +26,30 @@ class ChatModel:
         if self.tokenizer.pad_token_id is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
 
+    def _sync_device(self):
+        if self.model.device.type == "cuda":
+            torch.cuda.synchronize()
+        elif self.model.device.type == "mps":
+            torch.mps.synchronize()
+
     @torch.inference_mode()
-    def generate(self, prompts):
+    def generate_batch(self, prompts):
         chats = [[{"role": "user", "content": prompt}] for prompt in prompts]
         batch = self.tokenizer.apply_chat_template(
             chats, enable_thinking=self.enable_thinking, add_generation_prompt=True,
             tokenize=True, padding=True, return_tensors="pt", return_dict=True,
         ).to(self.model.device)
+        prompt_tokens = batch.attention_mask.sum(dim=1).tolist()
+        self._sync_device()
+        start = time.perf_counter()
         output = self.model.generate(**batch, do_sample=self.do_sample, max_new_tokens=self.max_new_tokens)
-        return self.tokenizer.batch_decode(
+        self._sync_device()
+        elapsed = time.perf_counter() - start
+        texts = self.tokenizer.batch_decode(
             output[:, batch.input_ids.shape[1]:], skip_special_tokens=True
         )
+        return texts, prompt_tokens, elapsed
+
+    def generate(self, prompts):
+        texts, _, _ = self.generate_batch(prompts)
+        return texts

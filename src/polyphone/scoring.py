@@ -33,8 +33,15 @@ def parse_reading(text):
 
 
 def scores(records, field):
+    slices = [
+        ("overall", records),
+        ("hard", [r for r in records if r["hard"]]),
+        ("non_majority", [r for r in records if r.get("majority") is not None and r["gold"] != r["majority"]]),
+    ]
+    if any("text_disjoint" in r for r in records):
+        slices.append(("text_disjoint", [r for r in records if r.get("text_disjoint")]))
     result = {}
-    for name, rows in (("overall", records), ("hard", [r for r in records if r["hard"]])):
+    for name, rows in slices:
         correct = sum(r[field] == r["gold"] for r in rows)
         invalid = sum(r[field] is None for r in rows)
         result[name] = dict(correct=correct, total=len(rows),
