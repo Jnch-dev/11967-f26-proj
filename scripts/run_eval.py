@@ -19,11 +19,8 @@ NEUTRAL_PROMPT = (
 )
 
 
-FEW_SHOTS = (
-    ("我下班后去银【行】取钱。", "hang2"),
-    ("你把钥匙放在哪儿【了】？", "le5"),
-    ("我想买一件【绿】色的外套。", "lu:4"),
-)
+# One-based line numbers in CPP train.sent and train.lb.
+FEW_SHOT_TRAIN_LINES = (12252, 30, 34962)
 
 
 def main():
@@ -45,8 +42,11 @@ def main():
     if args.cedict and not dictionary:
         parser.error("CC-CEDICT contains no single-character readings")
     prompt = NEUTRAL_PROMPT if args.neutral_tone_prompt else PROMPT
+    train = load(args.train_dir, "train")
     if args.few_shot:
-        prompt += "".join(f"句子：{s}\n答案：{label}\n" for s, label in FEW_SHOTS)
+        for line in FEW_SHOT_TRAIN_LINES:
+            sentence, i, char, label = train[line - 1]
+            prompt += f"句子：{sentence[:i]}【{char}】{sentence[i+1:]}\n答案：{label}\n"
     context_slot = "{dictionary_context}" if args.cedict else ""
     query = "{marked_sentence}" if args.neutral_tone_prompt else "句子：{marked_sentence}\n答案："
     template = prompt + context_slot + query
@@ -57,7 +57,7 @@ def main():
     # so prediction indices match the split, and enable shuffling for training.
     data_dir = args.pilot_dir if args.split == "pilot" else args.train_dir
     rows = load(data_dir, args.split)[:args.limit]
-    counts = reading_counts(load(args.train_dir, "train"))
+    counts = reading_counts(train)
     hard = hard_characters(counts)
     majority = {ch: c.most_common(1)[0][0] for ch, c in counts.items()}
     model = ChatModel(args.model, args.revision)
@@ -88,6 +88,8 @@ def main():
                    enable_thinking=model.enable_thinking, model_scores=scores(records, "prediction"),
                    strict_scores=scores(records, "strict_prediction"),
                    majority_scores=scores(records, "majority"))
+    if args.few_shot:
+        summary["few_shot_train_lines"] = FEW_SHOT_TRAIN_LINES
     if args.cedict:
         summary.update(dictionary=str(args.cedict), dictionary_sha256=hashlib.sha256(args.cedict.read_bytes()).hexdigest(),
                        retrieved=sum(bool(r["dictionary_readings"]) for r in records),
