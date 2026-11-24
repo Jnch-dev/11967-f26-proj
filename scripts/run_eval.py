@@ -1,9 +1,11 @@
 """Evaluate marked-character pronunciation on a CPP split."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
 from cpp_data import hard_characters, load, reading_counts
+from polyphone.cedict import dictionary_context, load_cedict
 from polyphone.inference import ChatModel
 from polyphone.scoring import parse_reading, scores, strict_reading
 
@@ -36,11 +38,18 @@ def main():
     parser.add_argument("--train-dir", type=Path, default=Path("external/g2pM/data"))
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--neutral-tone-prompt", action="store_true")
-    variants.add_argument("--few-shot", action="store_true")
+    variants.add_argument("--few-shot", action="store_true", help="Include three demonstrations (default: zero-shot)")
+    parser.add_argument("--cedict", type=Path, help="Add CC-CEDICT v1 definitions before the query")
     args = parser.parse_args()
+    dictionary = load_cedict(args.cedict) if args.cedict else {}
+    if args.cedict and not dictionary:
+        parser.error("CC-CEDICT contains no single-character readings")
     prompt = NEUTRAL_PROMPT if args.neutral_tone_prompt else PROMPT
     if args.few_shot:
-        prompt += "".join(f"句子：{s}\n答案：{label}\n" for s, label in FEW_SHOTS) + "句子："
+        prompt += "".join(f"句子：{s}\n答案：{label}\n" for s, label in FEW_SHOTS)
+    context_slot = "{dictionary_context}" if args.cedict else ""
+    query = "{marked_sentence}" if args.neutral_tone_prompt else "句子：{marked_sentence}\n答案："
+    template = prompt + context_slot + query
     if args.batch_size < 1 or (args.limit is not None and args.limit < 1):
         parser.error("batch size and limit must be positive")
     # To reduce memory use, make cpp_data.load return a dataset that reads rows
@@ -57,23 +66,32 @@ def main():
     with (args.out_dir / "predictions.jsonl").open("x", encoding="utf-8") as stream:
         for start in range(0, len(rows), args.batch_size):
             batch = rows[start:start + args.batch_size]
-            prompts = [prompt + s[:i] + "【" + ch + "】" + s[i+1:] for s, i, ch, _ in batch]
-            if args.few_shot:
-                prompts = [p + "\n答案：" for p in prompts]
+            prompts = []
+            for sentence, position, char, _ in batch:
+                marked = sentence[:position] + "【" + char + "】" + sentence[position+1:]
+                prompts.append(template.format(marked_sentence=marked,
+                                               dictionary_context=dictionary_context(char, dictionary.get(char))))
             for offset, (row, raw) in enumerate(zip(batch, model.generate(prompts), strict=True)):
                 sentence, position, char, gold = row
                 record = dict(index=start + offset, sentence=sentence, position=position,
                               char=char, gold=gold, hard=char in hard, raw=raw,
                               prediction=parse_reading(raw), strict_prediction=strict_reading(raw),
                               option_logits=None, majority=majority.get(char))
+                record["prompt"] = prompts[offset]
+                if args.cedict:
+                    record["dictionary_readings"] = sorted(dictionary.get(char, {}))
                 records.append(record)
                 stream.write(json.dumps(record, ensure_ascii=False) + "\n")
             stream.flush()
-    summary = dict(split=args.split, model=args.model, revision=model.revision, prompt=prompt,
+    summary = dict(split=args.split, model=args.model, revision=model.revision, prompt=prompt, prompt_template=template,
                    batch_size=args.batch_size, max_new_tokens=model.max_new_tokens, do_sample=model.do_sample,
                    enable_thinking=model.enable_thinking, model_scores=scores(records, "prediction"),
                    strict_scores=scores(records, "strict_prediction"),
                    majority_scores=scores(records, "majority"))
+    if args.cedict:
+        summary.update(dictionary=str(args.cedict), dictionary_sha256=hashlib.sha256(args.cedict.read_bytes()).hexdigest(),
+                       retrieved=sum(bool(r["dictionary_readings"]) for r in records),
+                       gold_retrieved=sum(r["gold"] in r["dictionary_readings"] for r in records))
     report = json.dumps(summary, ensure_ascii=False, indent=2)
     (args.out_dir / "summary.json").write_text(report + "\n", encoding="utf-8")
     print(report)
