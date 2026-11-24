@@ -33,21 +33,9 @@ from pathlib import Path
 
 from pypinyin import Style, pinyin
 
-MARK = "▁"
+from cpp_data import load, reading_counts
+
 LABEL_RE = re.compile(r"^[a-z:]+[1-5]$")
-
-
-def load(data_dir, split):
-    """Return (target char, gold reading) pairs for one CPP split."""
-    sents = (data_dir / f"{split}.sent").read_text(encoding="utf-8").splitlines()
-    labels = (data_dir / f"{split}.lb").read_text(encoding="utf-8").splitlines()
-    assert len(sents) == len(labels), (split, len(sents), len(labels))
-    rows = []
-    for s, lb in zip(sents, labels):
-        i = s.index(MARK)
-        assert s[i + 2] == MARK, s
-        rows.append((s[i + 1], lb.strip()))
-    return rows
 
 
 def to_cpp(reading):
@@ -74,11 +62,9 @@ def main():
     args = ap.parse_args()
 
     train = load(args.data_dir, "train")
-    train_counts = collections.defaultdict(collections.Counter)
-    for ch, lb in train:
-        train_counts[ch][lb] += 1
+    train_counts = reading_counts(train)
 
-    bad = sorted({lb for _, lb in train if not LABEL_RE.match(lb)})
+    bad = sorted({lb for _, _, _, lb in train if not LABEL_RE.match(lb)})
     assert not bad, f"unexpected CPP label format: {bad[:10]}"
 
     candidates = {}
@@ -118,8 +104,8 @@ def main():
     # --- Report: gold coverage on held-out splits ---
     for split in args.eval_splits:
         rows = load(args.data_dir, split)
-        unknown_char = [(ch, lb) for ch, lb in rows if ch not in candidates]
-        missing = [(ch, lb) for ch, lb in rows if ch in candidates and lb not in candidates[ch]]
+        unknown_char = [(ch, lb) for _, _, ch, lb in rows if ch not in candidates]
+        missing = [(ch, lb) for _, _, ch, lb in rows if ch in candidates and lb not in candidates[ch]]
         print(f"{split}: n={len(rows)}  gold not in candidates: {len(missing)} ({len(missing) / len(rows):.3%})  "
               f"target char not in train: {len(unknown_char)}")
         for (ch, lb), n in collections.Counter(missing + unknown_char).most_common(20):

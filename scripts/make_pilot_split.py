@@ -1,11 +1,10 @@
 """Build a fixed 500-example CPP pilot from dev, aiming for 250 hard examples."""
 
 import argparse
-import collections
 import random
 from pathlib import Path
 
-from cpp_stats import MARK, load
+from cpp_data import MARK, hard_characters, load, reading_counts
 
 PILOT_SIZE = 500
 SEED = 42
@@ -25,17 +24,7 @@ def main():
     except OSError as exc:
         parser.error(str(exc))
 
-    readings = collections.defaultdict(collections.Counter)
-    for _, _, char, label in train:
-        readings[char][label] += 1
-
-    hard_chars = set()
-    for char, counts in readings.items():
-        total = sum(counts.values())
-        minority = total - max(counts.values())
-        # Include the 10% boundary exactly.
-        if 10 * minority >= total:
-            hard_chars.add(char)
+    hard_chars = hard_characters(reading_counts(train))
 
     hard = []
     other = []

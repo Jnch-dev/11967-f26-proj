@@ -1,3 +1,4 @@
 # Install:  uv pip install -r requirements.txt
 torch==2.14.1
 pypinyin==0.55.0
+transformers==5.24.0

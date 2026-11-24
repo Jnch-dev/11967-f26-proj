@@ -172,6 +172,7 @@ autograder.zip
 autograder/*
 data/*
 outputs/
+results/
 results.json
 slurm*
 submission.zip

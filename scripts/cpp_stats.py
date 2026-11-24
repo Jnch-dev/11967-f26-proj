@@ -4,33 +4,18 @@ import statistics
 import sys
 from pathlib import Path
 
-MARK = "▁"
-
-
-def load(data_dir, split):
-    sents = (data_dir / f"{split}.sent").read_text(encoding="utf-8").splitlines()
-    labels = (data_dir / f"{split}.lb").read_text(encoding="utf-8").splitlines()
-    assert len(sents) == len(labels), (split, len(sents), len(labels))
-    rows = []
-    for s, lb in zip(sents, labels):
-        i = s.index(MARK)
-        char = s[i + 1]
-        assert s[i + 2] == MARK, s
-        rows.append((s.replace(MARK, ""), i, char, lb.strip()))
-    return rows
+from cpp_data import load, reading_counts
 
 
 def main(data_dir):
     data_dir = Path(data_dir)
-    readings = collections.defaultdict(collections.Counter)
     for split in ("train", "dev", "test"):
         rows = load(data_dir, split)
         lens = [len(r[0]) for r in rows]
         print(f"{split}: n={len(rows)}  len mean={statistics.mean(lens):.1f} "
               f"median={statistics.median(lens)} max={max(lens)}  chars={len({r[2] for r in rows})}")
         if split == "train":
-            for r in rows:
-                readings[r[2]][r[3]] += 1
+            readings = reading_counts(rows)
             for r in rows[:3]:
                 print("  e.g.", r)
     total = sum(sum(c.values()) for c in readings.values())
