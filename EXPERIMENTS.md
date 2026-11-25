@@ -1,0 +1,158 @@
+# Experiment Log — Chinese Polyphone Disambiguation (CPP)
+
+Living record of commands, measured results, and analysis for `Qwen/Qwen3.5-9B` and frozen retrieval encoders on the CPP benchmark. Configurations are selected on `dev` before running frozen final settings once on `test`.
+
+## Dataset Splits & Slices
+
+- **Train** (`external/g2pM/data/train.{sent,lb}`): 79,117 rows (retrieval corpus & train-majority statistics).
+- **Dev** (`external/g2pM/data/dev.{sent,lb}`): **9,893** queries total:
+  - **Hard**: 2,437 queries (target character has ≥10% non-majority readings in train).
+  - **Non-majority**: 777 queries (gold reading differs from train-majority reading for that character).
+  - **Text-disjoint**: 9,129 queries (raw sentence does not appear in train; identical raw sentences are excluded from retrieval on all queries).
+- **Test** (`external/g2pM/data/test.{sent,lb}`): 10,254 queries (2,514 hard, 814 non-majority, 9,499 text-disjoint) — reserved for frozen final comparison.
+
+All accuracy metrics use the repository's normalized pinyin parser (`prediction` in `predictions.jsonl`). Hardware for timed runs: single NVIDIA GeForce RTX 5090.
+
+---
+
+## Dev Set Commands
+
+### 1. Build Normalized Train Vector Caches (79,117 rows)
+
+```bash
+# Primary: frozen MacBERT target-character contextual hidden state
+.venv/bin/python scripts/build_retrieval_cache.py \
+  --model hfl/chinese-macbert-base --pooling target \
+  --out data/caches/macbert_target.npz
+
+# Pooling-only control: mean pooling over non-special MacBERT tokens
+.venv/bin/python scripts/build_retrieval_cache.py \
+  --model hfl/chinese-macbert-base --pooling mean \
+  --out data/caches/macbert_mean.npz
+
+# Whole-sentence embedding control: BGE CLS pooling
+.venv/bin/python scripts/build_retrieval_cache.py \
+  --model BAAI/bge-small-zh-v1.5 --pooling cls \
+  --out data/caches/bge_small_cls.npz
+```
+
+### 2. Standalone Retrieval Evaluation on `dev` (No LLM)
+
+```bash
+.venv/bin/python scripts/eval_retrieval.py --split dev --cache data/caches/macbert_target.npz
+.venv/bin/python scripts/eval_retrieval.py --split dev --cache data/caches/macbert_mean.npz
+.venv/bin/python scripts/eval_retrieval.py --split dev --cache data/caches/bge_small_cls.npz
+```
+
+### 3. End-to-End `Qwen/Qwen3.5-9B` Evaluation on `dev`
+
+```bash
+# Zero-shot baseline
+.venv/bin/python scripts/run_eval.py \
+  --split dev --out-dir results/qwen3.5-9b_dev_0shot
+
+# Three-shot (fixed train lines 12252, 30, 34962)
+.venv/bin/python scripts/run_eval.py \
+  --split dev --few-shot --out-dir results/qwen3.5-9b_dev_3shot
+
+# Zero-shot + CC-CEDICT definitions
+.venv/bin/python scripts/run_eval.py \
+  --split dev --cedict data/cedict.txt.gz \
+  --out-dir results/qwen3.5-9b_dev_0shot_cedict
+
+# Three-shot + CC-CEDICT definitions
+.venv/bin/python scripts/run_eval.py \
+  --split dev --few-shot --cedict data/cedict.txt.gz \
+  --out-dir results/qwen3.5-9b_dev_3shot_cedict
+
+# Method 1: Random examples per CC-CEDICT reading (no dict definitions in prompt)
+.venv/bin/python scripts/run_eval.py \
+  --split dev --cedict data/cedict.txt.gz --no-dict-context \
+  --random-examples per-reading --examples-k 5 --seed 42 \
+  --out-dir results/qwen3.5-9b_dev_rand_per_reading
+
+# Method 1: CC-CEDICT definitions + random examples per CC-CEDICT reading
+.venv/bin/python scripts/run_eval.py \
+  --split dev --cedict data/cedict.txt.gz \
+  --random-examples per-reading --examples-k 5 --seed 42 \
+  --out-dir results/qwen3.5-9b_dev_cedict_rand_per_reading
+
+# Method 2: Frozen MacBERT target-token retrieval (k=5, no dict)
+.venv/bin/python scripts/run_eval.py \
+  --split dev --semantic-examples \
+  --retriever-cache data/caches/macbert_target.npz --examples-k 5 \
+  --out-dir results/qwen3.5-9b_dev_macbert_target_k5
+
+# Method 2: CC-CEDICT definitions + frozen MacBERT target-token retrieval (k=5)
+.venv/bin/python scripts/run_eval.py \
+  --split dev --cedict data/cedict.txt.gz --semantic-examples \
+  --retriever-cache data/caches/macbert_target.npz --examples-k 5 \
+  --out-dir results/qwen3.5-9b_dev_cedict_macbert_target_k5
+```
+
+---
+
+## Dev Results
+
+### 1. Train Vector Cache Build Summary
+
+| Cache Path | Model | Pooling | Dim | Train Encode Time |
+|---|---|---|---:|---:|
+| `data/caches/macbert_target.npz` | `hfl/chinese-macbert-base` | `target` | 768 | 12.90s *(vectorized; 15.78s initial)* |
+| `data/caches/macbert_mean.npz` | `hfl/chinese-macbert-base` | `mean` | 768 | 12.53s |
+| `data/caches/bge_small_cls.npz` | `BAAI/bge-small-zh-v1.5` | `cls` | 512 | 3.26s |
+
+### 2. Standalone Exact-Character Bucket Retrieval on `dev` (`n = 9,893`)
+
+| Encoder + Pooling | Overall hit@1 | Overall hit@5 | Overall hit@20 | Overall MRR | Hard hit@1 | Non-maj hit@1 | Non-maj hit@5 | Non-maj hit@20 | Text-disjoint hit@1 | Query Enc + Rank |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **MacBERT (`target`)** | **98.15%** (9,710) | **99.48%** (9,842) | **99.81%** (9,874) | **0.9876** | **94.99%** | **85.46%** (664/777) | **94.08%** (731/777) | **97.55%** (758/777) | **98.24%** | 2.21s + 0.58s |
+| MacBERT (`mean`) | 95.83% (9,480) | 99.03% (9,797) | 99.68% (9,861) | 0.9729 | 88.26% | 71.69% (557/777) | 88.93% (691/777) | 96.01% (746/777) | 95.93% | 2.21s + 0.50s |
+| BGE-small (`cls`) | 95.94% (9,491) | 99.17% (9,811) | 99.74% (9,867) | 0.9738 | 88.06% | 72.20% (561/777) | 90.99% (707/777) | 96.65% (751/777) | 96.05% | 0.85s + 0.47s |
+
+### 3. End-to-End `Qwen/Qwen3.5-9B` Comparison on `dev` (`n = 9,893`)
+
+| Method | Overall | Hard (n=2,437) | Non-majority (n=777) | Text-disjoint (n=9,129) | Invalid | Mean Prompt Tokens | Inference Time | Output Directory |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Train-majority baseline | 92.15% | 72.71% | 0.00% | 92.29% | 0.00% | — | — | — |
+| MacBERT `target` 1-NN *(no LLM)* | **98.15%** | **94.99%** | 85.46% | **98.24%** | 0.00% | — | 2.8s *(enc+rank)* | `data/caches/macbert_target.npz` |
+| Qwen 0-shot | 60.24% | 49.57% | 42.34% | 60.59% | 7.51% | — | — | `results/qwen3.5-9b_dev_0shot` |
+| Qwen 3-shot (train) | 72.39% | 59.54% | 46.07% | 72.76% | 0.00% | — | — | `results/qwen3.5-9b_dev_3shot` |
+| Qwen 0-shot + CC-CEDICT | 80.14% | 69.43% | 59.20% | 80.43% | 0.08% | — | — | `results/qwen3.5-9b_dev_0shot_cedict` |
+| Qwen 3-shot + CC-CEDICT | 79.66% | 67.34% | 55.98% | 79.81% | 0.02% | — | — | `results/qwen3.5-9b_dev_3shot_cedict` |
+| Qwen + random per-reading (`k=5`, no dict, avg 7.1 ex) | 87.46% | 83.38% | 81.98% | 87.46% | 0.19% | 328.8 | 516.9s | `results/qwen3.5-9b_dev_rand_per_reading` |
+| Qwen + CC-CEDICT + random per-reading (`k=5`, avg 7.1 ex) | 91.78% | 88.59% | **89.45%** | 91.80% | 0.03% | 388.0 | 579.3s | `results/qwen3.5-9b_dev_cedict_rand_per_reading` |
+| Qwen + MacBERT `target` (`k=5`, no dict, 5 ex) | 95.81% | 92.29% | 83.53% | 95.83% | 0.07% | **257.6** | **422.6s** | `results/qwen3.5-9b_dev_macbert_target_k5` |
+| **Qwen + CC-CEDICT + MacBERT `target` (`k=5`, 5 ex)** | **97.09%** | **94.34%** | **89.45%** | **97.16%** | **0.01%** | 316.6 | 459.1s | `results/qwen3.5-9b_dev_cedict_macbert_target_k5` |
+
+---
+
+## Analysis & Key Findings (`dev`)
+
+1. **Target-token pooling decisively outperforms whole-sentence embeddings.**
+   Holding the encoder completely fixed (`hfl/chinese-macbert-base`), reading out the target character's contextual hidden state (`target`) beats mean pooling (`mean`) by **+2.32 pp** overall `hit@1`, **+6.73 pp** on `hard` `hit@1`, and **+13.77 pp** on `non-majority` `hit@1` (**85.46%** vs **71.69%**) — and **+5.15 pp** on `non-majority` `hit@5` (**94.08%** vs **88.93%**). It similarly outperforms `BAAI/bge-small-zh-v1.5` (`cls`) by **+13.26 pp** on `non-majority` `hit@1` and **+3.09 pp** on `non-majority` `hit@5`, at identical query encoding cost to `mean` pooling (2.21s for 9,893 queries).
+2. **Semantic retrieval outperforms random per-reading examples despite a smaller example budget.**
+   `Qwen + CC-CEDICT + MacBERT target (k=5)` reaches **97.09%** overall (**+5.31 pp** over `CC-CEDICT + random per-reading`'s 91.78% and **+4.94 pp** over the 92.15% train-majority baseline) and **94.34%** on `hard` (**+5.75 pp**). Without CC-CEDICT, MacBERT `target` improves overall accuracy by **+8.35 pp** over no-dict random per-reading (95.81% vs 87.46%). Note that `random per-reading` samples up to 5 examples *per CC-CEDICT reading* (mean 7.13 examples, up to 15), whereas semantic retrieval uses a fixed 5-example total budget—so the shorter prompts (316.6 vs 388.0 mean tokens) and lower LLM inference time (459.1s vs 579.3s) are a direct result of the smaller example budget rather than an apples-to-apples latency gain. Isolating the effect of ranking at an equal 5-example budget requires the pending `--random-examples same-char --examples-k 5` control (where semantic retrieval adds ~2.8s of query encoding + ranking overhead).
+3. **CC-CEDICT definitions remain strongly complementary to top-5 semantic examples.**
+   Adding CC-CEDICT on top of `MacBERT target (k=5)` gains **+1.28 pp** overall (97.09% vs 95.81%), **+2.05 pp** on `hard` (94.34% vs 92.29%), and **+5.92 pp** on `non-majority` (89.45% vs 83.53%), while reducing invalid outputs from 7 to 1. Because top-5 cosine neighbors for a minority usage still frequently include majority-reading sentences (or miss the gold reading on 5.9% of non-majority queries), CC-CEDICT definitions keep the minority reading and its glosses visible in the prompt.
+4. **LLM contextual reasoning vs. pure nearest-neighbor memory.**
+   On `non-majority` readings, `Qwen + CC-CEDICT + MacBERT target (k=5)` outperforms pure MacBERT `target` 1-NN by **+3.99 pp** (**89.45%** vs **85.46%**), confirming that Qwen uses the retrieved sentences and dictionary glosses for genuine contextual disambiguation rather than blindly copying the top neighbor. Conversely, pure MacBERT 1-NN is still slightly higher overall (**98.15%** vs **97.09%**) and on `hard` (**94.99%** vs **94.34%**) because it rarely flips majority readings incorrectly. This complementarity directly motivates **Method 4 (one-step JitRL)**, which combines Qwen's candidate log-probabilities with similarity-weighted memory votes over the full character bucket.
+5. **Shortlist sizing for Stretch Method 6 (reranker).**
+   MacBERT `target` reaches **99.81%** overall `hit@20` (99.84% `hard`, 97.55% `non-majority`), confirming a top-20 shortlist captures almost all recoverable gold readings.
+
+---
+
+## Pending `dev` Checks Before Freezing for `test`
+
+- [ ] Dictionary-only, candidate-constrained Qwen control (`dev`) + candidate coverage & tone-error audit
+- [ ] Method 1 five-total random control (`--random-examples same-char --examples-k 5`) on `dev`
+- [ ] Method 2 end-to-end `dev` controls with `macbert_mean.npz` and `bge_small_cls.npz` (and optional Stretch `Qwen/Qwen3-Embedding-0.6B`)
+- [ ] Method 3 LoRA fine-tuning and checkpoint selection on `dev`
+- [ ] Method 4 one-step JitRL (temperature & $\beta$ tuning, uniform-weight control, memory-vote-alone control) on `dev`
+- [ ] Second model family + smaller Qwen comparison on `dev`
+
+---
+
+## Final `test` Split Comparison (`n = 10,254`)
+
+*To be populated after all Core configurations are frozen on `dev`.*
