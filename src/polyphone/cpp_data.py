@@ -30,3 +30,9 @@ def hard_characters(readings, percent=10):
     """Include the exact threshold boundary using integer arithmetic."""
     return {char for char, counts in readings.items()
             if 100 * (counts.total() - max(counts.values())) >= percent * counts.total()}
+
+
+def held_out_indices(rows, training_rows):
+    """Keep dev indices whose marked occurrence is absent from the pilot."""
+    used = {row[:3] for row in training_rows}
+    return [i for i, row in enumerate(rows) if row[:3] not in used]

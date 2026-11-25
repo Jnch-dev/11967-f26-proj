@@ -40,8 +40,8 @@ class FakeChatModel:
         self.model_id = model_id
         self.revision = "fake-rev"
 
-    def generate_batch(self, prompts):
-        return ["hang2\n" for _ in prompts], [len(p) for p in prompts], 0.05
+    def generate_batch_with_stops(self, prompts):
+        return ["hang2\n" for _ in prompts], [len(p) for p in prompts], 0.05, [1] * len(prompts)
 
 
 def _save_tiny_bert(model_dir: Path, texts):

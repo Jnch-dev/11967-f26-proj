@@ -13,7 +13,7 @@ from polyphone.examples import (
     TrainIndex,
     format_examples,
     mark_sentence,
-    rag_context,
+    optional_rag_context,
     sample_per_reading,
     sample_same_char,
 )
@@ -29,8 +29,8 @@ class FakeChatModel:
         self.model_id = model_id
         self.revision = "fake-rev"
 
-    def generate_batch(self, prompts):
-        return ["hang2\n" for _ in prompts], [len(p) for p in prompts], 0.05
+    def generate_batch_with_stops(self, prompts):
+        return ["hang2\n" for _ in prompts], [len(p) for p in prompts], 0.05, [1] * len(prompts)
 
 
 class ExamplesTest(unittest.TestCase):
@@ -113,22 +113,22 @@ class ExamplesTest(unittest.TestCase):
 
         # Dict only matches dictionary_context byte-for-byte.
         self.assertEqual(
-            rag_context("沉", readings=self.cedict["沉"]),
+            optional_rag_context("沉", readings=self.cedict["沉"]),
             dictionary_context("沉", self.cedict["沉"]),
         )
         # Examples only.
         self.assertEqual(
-            rag_context("沉", examples=[ex]),
+            optional_rag_context("沉", examples=[ex]),
             "<RAG>\n例句参考（沉）：\n句子：船【沉】下去了。\n答案：chen2\n</RAG>\n",
         )
         # Dict + examples in a single <RAG>...</RAG> block.
         self.assertEqual(
-            rag_context("沉", readings=self.cedict["沉"], examples=[ex]),
+            optional_rag_context("沉", readings=self.cedict["沉"], examples=[ex]),
             "<RAG>\n词典参考（沉）：\nchen2 — to sink\n例句参考（沉）：\n句子：船【沉】下去了。\n答案：chen2\n</RAG>\n",
         )
         # Empty.
-        self.assertEqual(rag_context("沉"), "")
-        self.assertEqual(rag_context("沉", readings={}, examples=[]), "")
+        self.assertEqual(optional_rag_context("沉"), "")
+        self.assertEqual(optional_rag_context("沉", readings={}, examples=[]), "")
 
     def test_scores_includes_non_majority_and_text_disjoint(self):
         records = [

@@ -10,10 +10,12 @@ from pathlib import Path
 from polyphone.cedict import load_cedict
 from polyphone.cpp_data import hard_characters, load, reading_counts
 from polyphone.examples import (
+    PROMPT,
+    QUERY,
     TrainIndex,
     format_examples,
     mark_sentence,
-    rag_context,
+    optional_rag_context,
     sample_per_reading,
     sample_same_char,
 )
@@ -26,8 +28,6 @@ from polyphone.retrieval import (
     load_or_build_train_vectors,
 )
 from polyphone.scoring import parse_reading, scores, strict_reading
-
-PROMPT = "请根据句意写出【】中单字的普通话拼音。只输出一个拼音音节，声调用数字1到5表示，轻声用5，ü写作u:。\n"
 
 
 NEUTRAL_PROMPT = (
@@ -55,9 +55,10 @@ def main(argv=None):
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--limit", type=int)
     parser.add_argument("--out-dir", type=Path, required=True)
-    parser.add_argument("--split", choices=("pilot", "dev", "test"), default="pilot")
+    parser.add_argument("--split", choices=("pilot", "pilot_val", "dev", "test"), default="pilot")
     parser.add_argument("--pilot-dir", type=Path, default=Path("data"))
     parser.add_argument("--train-dir", type=Path, default=Path("external/g2pM/data"))
+    parser.add_argument("--adapter", type=Path, help="Load trained LoRA weights (e.g. best_adapter/) onto the base model before evaluation")
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--neutral-tone-prompt", action="store_true")
     variants.add_argument("--few-shot", action="store_true", help="Include three demonstrations (default: zero-shot)")
@@ -127,12 +128,12 @@ def main(argv=None):
     if args.few_shot:
         prompt += format_examples([train_index.examples[line - 1] for line in FEW_SHOT_TRAIN_LINES])
     rag_slot = "{rag_context}" if (include_dict or args.random_examples or args.semantic_examples) else ""
-    query = "{marked_sentence}" if args.neutral_tone_prompt else "句子：{marked_sentence}\n答案："
+    query = "{marked_sentence}" if args.neutral_tone_prompt else QUERY
     template = prompt + rag_slot + query
     # To reduce memory use, make cpp_data.load return a dataset that reads rows
     # on demand and batch it with a DataLoader here. Keep eval in input order
     # so prediction indices match the split, and enable shuffling for training.
-    data_dir = args.pilot_dir if args.split == "pilot" else args.train_dir
+    data_dir = args.pilot_dir if args.split in ("pilot", "pilot_val") else args.train_dir
     rows = load(data_dir, args.split)[:args.limit]
     counts = reading_counts(train)
     hard = hard_characters(counts)
@@ -182,7 +183,10 @@ def main(argv=None):
             retrieval_seconds=retrieval_seconds,
         )
 
-    model = ChatModel(args.model, args.revision)
+    if args.adapter:
+        model = ChatModel(args.model, args.revision, adapter=args.adapter)
+    else:
+        model = ChatModel(args.model, args.revision)
     records = []
     inference_seconds = 0.0
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -210,9 +214,9 @@ def main(argv=None):
                 batch_scores.append(example_scores)
                 prompts.append(template.format(
                     marked_sentence=marked,
-                    rag_context=rag_context(char, readings if include_dict else None, examples),
+                    rag_context=optional_rag_context(char, readings if include_dict else None, examples),
                 ))
-            raws, prompt_tokens, elapsed = model.generate_batch(prompts)
+            raws, prompt_tokens, elapsed, stops = model.generate_batch_with_stops(prompts)
             inference_seconds += elapsed
             for offset, (row, raw, n_tokens, examples, example_scores) in enumerate(
                 zip(batch, raws, prompt_tokens, batch_examples, batch_scores, strict=True)
@@ -224,7 +228,7 @@ def main(argv=None):
                               raw=raw, prediction=parse_reading(raw),
                               strict_prediction=strict_reading(raw), option_logits=None,
                               majority=majority.get(char), prompt=prompts[offset],
-                              prompt_tokens=n_tokens)
+                              prompt_tokens=n_tokens, stop_token_id=stops[offset])
                 if args.cedict:
                     record["dictionary_readings"] = sorted(dictionary.get(char, {}))
                 if args.random_examples or args.semantic_examples:
@@ -247,6 +251,8 @@ def main(argv=None):
                    prompt_tokens=_count_stats([r["prompt_tokens"] for r in records]),
                    inference_seconds=inference_seconds,
                    seconds_per_query=inference_seconds / len(records) if records else None)
+    if args.adapter:
+        summary["adapter"] = str(args.adapter)
     if args.few_shot:
         summary["few_shot_train_lines"] = FEW_SHOT_TRAIN_LINES
     if args.cedict:

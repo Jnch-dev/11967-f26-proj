@@ -106,6 +106,47 @@ All accuracy metrics use the repository's normalized pinyin parser (`prediction`
 
 ---
 
+## Method 3 · LoRA fine-tuning on CPP train
+
+Train Qwen3.5-9B on all 79,117 CPP train rows using the base zero-shot instruction and marked sentence. The gold pinyin supplies the target. Run from the repository root with W&B authenticated.
+
+```bash
+.venv/bin/python script/train_lora.py --config configs/lora-full.json
+```
+
+Trainer’s DataLoader shuffles the training rows each epoch. The same `seed` controls adapter initialization, dropout, and sampling. Keep it at 42 across runs to reproduce each epoch’s order on the same split and device setup.
+
+The full configuration uses one epoch, batch size 16, four accumulation steps, and AdamW weight decay 0.1. The peak learning rate is 0.001 with 5% warmup and cosine decay. LoRA trains 6,946,816 parameters with rank 16, alpha 32, and dropout 0.05. The objective combines supervised cross-entropy with 0.05 × KL(base ‖ adapter). W&B records `train/loss`, `train/answer_ce`, and `train/answer_kl`.
+
+### Dev diagnostic for the first adapter
+
+The first run supervised the pinyin tokens only. It took 60.4 minutes including validation and exported `checkpoint-1237` with dev answer loss 0.03778. This loss measured prediction of the gold pronunciation under teacher forcing. It contained no term for ending the answer. [Training summary](outputs/lora-full/summary.json)
+
+Both greedy evaluations covered the same 9,893 dev rows and used the existing whole-answer parser. The following observations document the stopping issue separately from the final results table.
+
+- **Base zero-shot prompt.** The adapter answered 8,354 correctly (84.44%, +24.20 percentage points over frozen Qwen). Of 1,413 invalid outputs, 1,387 began with the exact gold reading. In 745 cases the only extra content after trimming whitespace was a repetition of the gold tone digit. For example, gold `le5` produced `le555555555555555`. [Evaluation summary](results/qwen3.5-9b_dev_lora_full/summary.json)
+- **CC-CEDICT prompt.** The same adapter answered 9,413 correctly (95.15%, +15.01 points over frozen Qwen with CC-CEDICT). Of 299 invalid outputs, 296 began with the gold reading and 237 contained only extra repetitions of its tone digit. Frozen Qwen + CC-CEDICT + MacBERT target top five answered 9,605 correctly (97.09%). On the 777 non-majority rows, the adapter answered 612 correctly (78.76%) and the retrieval run answered 695 (89.45%). [Adapter summary](results/qwen3.5-9b_dev_lora_full_cedict/summary.json) · [Retrieval summary](results/qwen3.5-9b_dev_cedict_macbert_target_k5/summary.json)
+
+The raw text shows generation continuing past a complete reading. The saved predictions omit special tokens and finish reasons, so the exact number of decodes that reached the 16-token cap is unknown. The updated training and validation targets include Qwen’s assistant end-of-turn token (`<|im_end|>`, ID 248046) immediately after each pronunciation. Its prediction contributes to the loss, and newly exported adapters record it as a generation stop token.
+
+### Full run with end-of-turn supervision
+
+One epoch on 79,117 rows produced checkpoint 1,237 in 63.4 minutes including dev validation. Validation cross-entropy was 0.02654 over pronunciation and end-of-turn tokens. The selected adapter is in `outputs/lora-full-eos/best_adapter/`. [Training summary](outputs/lora-full-eos/summary.json)
+
+Across both dev evaluations, all 19,786 generations emitted `<|im_end|>` (ID 248046) and all parsed as one reading. Each prediction records its first generated stop-token ID before decoding strips special tokens. Zero rows exhausted the 16-token budget without a stop. The earlier full adapter produced 1,413 invalid answers with the base prompt and 299 with CC-CEDICT. [Base dev summary](results/qwen3.5-9b_dev_lora_full_eos/summary.json) · [CC-CEDICT dev summary](results/qwen3.5-9b_dev_lora_full_eos_cedict/summary.json)
+
+The two dev evaluations used these commands:
+
+```bash
+.venv/bin/python scripts/run_eval.py --split dev \
+  --adapter outputs/lora-full-eos/best_adapter \
+  --out-dir results/qwen3.5-9b_dev_lora_full_eos
+
+.venv/bin/python scripts/run_eval.py --split dev \
+  --adapter outputs/lora-full-eos/best_adapter --cedict data/cedict.txt.gz \
+  --out-dir results/qwen3.5-9b_dev_lora_full_eos_cedict
+```
+
 ## Dev Results
 
 ### 1. Train Vector Cache Build Summary
@@ -132,20 +173,24 @@ All accuracy metrics use the repository's normalized pinyin parser (`prediction`
 | Method | Overall | Hard (n=2,437) | Non-majority (n=777) | Text-disjoint (n=9,129) | Invalid | Mean Prompt Tokens | Inference Time | Output Directory |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
 | Train-majority baseline | 92.15% | 72.71% | 0.00% | 92.29% | 0.00% | — | — | — |
-| MacBERT `target` 1-NN *(no LLM)* | **98.15%** | **94.99%** | 85.46% | **98.24%** | 0.00% | — | 2.8s *(enc+rank)* | `data/caches/macbert_target.npz` |
+| MacBERT `target` 1-NN *(no LLM)* | 98.15% | 94.99% | 85.46% | 98.24% | 0.00% | — | 2.8s *(enc+rank)* | `data/caches/macbert_target.npz` |
 | Qwen 0-shot | 60.24% | 49.57% | 42.34% | 60.59% | 7.51% | — | — | `results/qwen3.5-9b_dev_0shot` |
 | Qwen 3-shot (train) | 72.39% | 59.54% | 46.07% | 72.76% | 0.00% | — | — | `results/qwen3.5-9b_dev_3shot` |
 | Qwen 0-shot + CC-CEDICT | 80.14% | 69.43% | 59.20% | 80.43% | 0.08% | — | — | `results/qwen3.5-9b_dev_0shot_cedict` |
 | Qwen 3-shot + CC-CEDICT | 79.66% | 67.34% | 55.98% | 79.81% | 0.02% | — | — | `results/qwen3.5-9b_dev_3shot_cedict` |
 | Qwen + random per-reading (`k=5`, no dict, avg 7.1 ex) | 87.46% | 83.38% | 81.98% | 87.46% | 0.19% | 328.8 | 516.9s | `results/qwen3.5-9b_dev_rand_per_reading` |
-| Qwen + CC-CEDICT + random per-reading (`k=5`, avg 7.1 ex) | 91.78% | 88.59% | **89.45%** | 91.80% | 0.03% | 388.0 | 579.3s | `results/qwen3.5-9b_dev_cedict_rand_per_reading` |
-| Qwen + MacBERT `target` (`k=5`, no dict, 5 ex) | 95.81% | 92.29% | 83.53% | 95.83% | 0.07% | **257.6** | **422.6s** | `results/qwen3.5-9b_dev_macbert_target_k5` |
-| Qwen + CC-CEDICT + Qwen3-Embedding-0.6B (`last`, marked, no instr, `k=5`, 5 ex) | 96.09% | 93.15% | **89.45%** | 96.09% | **0.01%** | 308.5 | 476.6s | `results/qwen3.5-9b_dev_cedict_qwen3_emb_last_marked_k5` |
-| **Qwen + CC-CEDICT + MacBERT `target` (`k=5`, 5 ex)** | **97.09%** | **94.34%** | **89.45%** | **97.16%** | **0.01%** | 316.6 | 459.1s | `results/qwen3.5-9b_dev_cedict_macbert_target_k5` |
+| Qwen + CC-CEDICT + random per-reading (`k=5`, avg 7.1 ex) | 91.78% | 88.59% | 89.45% | 91.80% | 0.03% | 388.0 | 579.3s | `results/qwen3.5-9b_dev_cedict_rand_per_reading` |
+| Qwen + MacBERT `target` (`k=5`, no dict, 5 ex) | 95.81% | 92.29% | 83.53% | 95.83% | 0.07% | 257.6 | 422.6s | `results/qwen3.5-9b_dev_macbert_target_k5` |
+| Qwen + CC-CEDICT + Qwen3-Embedding-0.6B (`last`, marked, no instr, `k=5`, 5 ex) | 96.09% | 93.15% | 89.45% | 96.09% | 0.01% | 308.5 | 476.6s | `results/qwen3.5-9b_dev_cedict_qwen3_emb_last_marked_k5` |
+| Qwen + CC-CEDICT + MacBERT `target` (`k=5`, 5 ex) | 97.09% | 94.34% | 89.45% | 97.16% | 0.01% | 316.6 | 459.1s | `results/qwen3.5-9b_dev_cedict_macbert_target_k5` |
+| LoRA + base zero-shot prompt | 98.57% | 96.72% | 85.97% | 98.63% | 0.00% | 78.5 | 165.0s | `results/qwen3.5-9b_dev_lora_full_eos` |
+| LoRA + CC-CEDICT | 98.31% | 95.77% | 84.94% | 98.41% | 0.00% | 146.5 | 230.7s | `results/qwen3.5-9b_dev_lora_full_eos_cedict` |
 
 ---
 
 ## Analysis & Key Findings (`dev`)
+
+**Full LoRA achieved the highest overall dev accuracy with the base zero-shot prompt:** 9,752/9,893 (98.57%), up from 60.24% for frozen Qwen. Adding CC-CEDICT brought LoRA to 9,726/9,893 (98.31%): the dictionary fixed 13 answers and changed 39 correct answers to errors. With CC-CEDICT, LoRA scored 121 more correct overall than frozen Qwen + CC-CEDICT + MacBERT top five (98.31% versus 97.09%). On the non-majority slice the retrieval method retained the advantage, with 695/777 correct (89.45%) versus 660/777 (84.94%) for LoRA + CC-CEDICT.
 
 1. **Target-token pooling decisively outperforms whole-sentence embeddings — including a 6× larger causal-decoder embedder.**
    Holding the encoder completely fixed (`hfl/chinese-macbert-base`), reading out the target character's contextual hidden state (`target`) beats mean pooling (`mean`) by **+2.32 pp** overall `hit@1`, **+6.73 pp** on `hard` `hit@1`, and **+13.77 pp** on `non-majority` `hit@1` (**85.46%** vs **71.69%**) — and **+5.15 pp** on `non-majority` `hit@5` (**94.08%** vs **88.93%**). It similarly outperforms both `BAAI/bge-small-zh-v1.5` (`cls`, **+13.26 pp** non-majority `hit@1`) and `Qwen/Qwen3-Embedding-0.6B` (`last` with marked target, **+12.62 pp** non-majority `hit@1`, **+3.48 pp** non-majority `hit@5`). End-to-end with `Qwen/Qwen3.5-9B` + CC-CEDICT at the same 5-example budget, MacBERT `target` still beats `Qwen3-Embedding-0.6B` by **+1.00 pp** overall (**97.09%** vs **96.09%**, +99 queries), **+1.19 pp** on `hard` (**94.34%** vs **93.15%**), and **+1.07 pp** on `text-disjoint` (**97.16%** vs **96.09%**) while encoding queries 2.4× faster (2.27s vs 5.56s). Adding a Chinese query instruction (`指令：...\n句子：`) to `Qwen3-Embedding-0.6B` degraded retrieval (`72.84%` → `66.92%` non-majority `hit@1`), likely due to asymmetric query/passage mismatch and template divergence from Qwen3-Embedding's English `Instruct: ...\nQuery:` pretraining format.
@@ -165,7 +210,7 @@ All accuracy metrics use the repository's normalized pinyin parser (`prediction`
 - [ ] Dictionary-only, candidate-constrained Qwen control (`dev`) + candidate coverage & tone-error audit
 - [ ] Method 1 five-total random control (`--random-examples same-char --examples-k 5`) on `dev`
 - [ ] Method 2 end-to-end `dev` controls with `macbert_mean.npz` and `bge_small_cls.npz` *(Stretch `Qwen/Qwen3-Embedding-0.6B` completed above)*
-- [ ] Method 3 LoRA fine-tuning and checkpoint selection on `dev`
+- [x] Method 3 LoRA with end-of-turn supervision trained and evaluated on dev with both prompts
 - [ ] Method 4 one-step JitRL (temperature & $\beta$ tuning, uniform-weight control, memory-vote-alone control) on `dev`
 - [ ] Second model family + smaller Qwen comparison on `dev`
 

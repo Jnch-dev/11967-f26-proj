@@ -1,0 +1,21 @@
+{
+  "wandb_project": "cpp-polyphone",
+  "run_name": "lora-full-eos-r16-lr1e-3-kl0.05",
+  "train_split": "train",
+  "validation_split": "dev",
+  "out_dir": "outputs/lora-full-eos",
+  "lora_rank": 16,
+  "lora_alpha": 32,
+  "lora_dropout": 0.05,
+  "target_modules": ["q_proj", "v_proj", "in_proj_qkv"],
+  "kl_weight": 0.05,
+  "lr_scheduler_type": "cosine",
+  "epochs": 1,
+  "learning_rate": 0.001,
+  "weight_decay": 0.1,
+  "warmup_ratio": 0.05,
+  "batch_size": 16,
+  "eval_batch_size": 8,
+  "gradient_accumulation": 4,
+  "seed": 42
+}

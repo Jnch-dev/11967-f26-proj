@@ -14,6 +14,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=Path("external/g2pM/data"))
     parser.add_argument("--out-dir", type=Path, default=Path("data"))
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--split", choices=("pilot", "pilot_val"), default="pilot",
+                        help="Output filename stem")
     args = parser.parse_args()
 
     try:
@@ -33,19 +36,19 @@ def main():
 
     # Fill any shortage in either group from the other group.
     hard_count = min(len(hard), max(PILOT_SIZE // 2, PILOT_SIZE - len(other)))
-    rng = random.Random(SEED)
+    rng = random.Random(args.seed)
     selected = rng.sample(hard, hard_count) + rng.sample(other, PILOT_SIZE - hard_count)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    with (args.out_dir / "pilot.sent").open("w", encoding="utf-8") as sentences, (
-        args.out_dir / "pilot.lb"
+    with (args.out_dir / f"{args.split}.sent").open("w", encoding="utf-8") as sentences, (
+        args.out_dir / f"{args.split}.lb"
     ).open("w", encoding="utf-8") as labels:
         for index in sorted(selected):
             sentence, position, char, label = dev[index]
             sentences.write(f"{sentence[:position]}{MARK}{char}{MARK}{sentence[position + 1:]}\n")
             labels.write(f"{label}\n")
 
-    print(f"Wrote {PILOT_SIZE} examples ({hard_count} hard) to {args.out_dir}/pilot.sent and pilot.lb")
+    print(f"Wrote {PILOT_SIZE} examples ({hard_count} hard) to {args.out_dir}/{args.split}.sent and {args.split}.lb (seed {args.seed})")
 
 
 if __name__ == "__main__":

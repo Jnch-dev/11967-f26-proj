@@ -1,4 +1,8 @@
 # Install:  uv pip install -r requirements.txt
-torch==2.14.1
 pypinyin==0.55.0
+torch==2.14.1
 transformers==5.24.0
+wandb
+accelerate==1.16.0
+peft==0.22.0
+pydantic>=2,<3

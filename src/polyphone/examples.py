@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from polyphone.cedict import dictionary_lines
 
 
+PROMPT = "请根据句意写出【】中单字的普通话拼音。只输出一个拼音音节，声调用数字1到5表示，轻声用5，ü写作u:。\n"
+QUERY = "句子：{marked_sentence}\n答案："
+
+
 @dataclass(frozen=True)
 class TrainExample:
     line: int
@@ -72,7 +76,7 @@ def format_examples(examples):
     )
 
 
-def rag_context(char, readings=None, examples=None):
+def optional_rag_context(char, readings=None, examples=None):
     """Format optional CC-CEDICT definitions and/or retrieved train examples inside <RAG>...</RAG>."""
     lines = []
     if readings:
