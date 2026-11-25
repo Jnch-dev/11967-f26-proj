@@ -147,6 +147,39 @@ The two dev evaluations used these commands:
   --out-dir results/qwen3.5-9b_dev_lora_full_eos_cedict
 ```
 
+---
+
+## Method 4 · Candidate-Constrained Scoring & One-Step JitRL
+
+Score each character's candidate set (`CC-CEDICT ∪ observed CPP train readings`, 1–5 readings per character) by summed token log-probability including Qwen's assistant end-of-turn token (`<|im_end|>`, matching LoRA's answer boundary), then apply full-bucket similarity-weighted memory votes $\widehat Q_a = \sum_i w_i \mathbf{1}[y_i=a] / \sum_i w_i$ with $w_i = \exp(s_i / \tau)$ and $p(a) = \operatorname{softmax}_a(z_a + \beta \widehat Q_a)$ using frozen `data/caches/macbert_target.npz`. Identical raw sentences are excluded from every bucket.
+
+Hyperparameters ($\tau$, $\beta$) are stored in versioned JSON configs under `configs/`. A 100-setting grid sweep on `pilot` ($n=500$, `configs/jitrl-pilot-sweep.json`) selected $\tau = 0.02, \beta = 6.0$ for similarity-weighted JitRL (`98.20%` overall, `96.40%` hard, `95.65%` non-majority vs `82.20%` at $\beta=0$ and `97.40%` for memory-vote-alone at $\tau=0.02$) and $\beta = 4.0$ for the uniform train-frequency control (`91.40%` overall).
+
+```bash
+# Stage 1: Dictionary-only, candidate-constrained Qwen control (beta = 0) on dev
+.venv/bin/python scripts/run_eval.py \
+  --split dev --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a \
+  --cedict data/cedict.txt.gz --candidate-scoring --batch-size 32 \
+  --out-dir results/qwen3.5-9b_dev_0shot_cedict_candidates
+
+# Stage 2: One-step JitRL and Core controls on dev (pilot-selected hyperparameters)
+.venv/bin/python scripts/run_jitrl.py --config configs/jitrl-dev-macbert-target.json
+.venv/bin/python scripts/run_jitrl.py --config configs/jitrl-dev-uniform.json
+.venv/bin/python scripts/run_jitrl.py --config configs/jitrl-dev-memory-only-macbert-target.json
+.venv/bin/python scripts/run_jitrl.py --config configs/jitrl-dev-memory-only-uniform.json
+
+# No-dict-context ablation (base zero-shot prompt for Qwen z_a, same candidate set & tau=0.02, beta=6.0)
+.venv/bin/python scripts/run_eval.py \
+  --split dev --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a \
+  --cedict data/cedict.txt.gz --no-dict-context --candidate-scoring --batch-size 32 \
+  --out-dir results/qwen3.5-9b_dev_0shot_candidates
+.venv/bin/python scripts/run_jitrl.py --config configs/jitrl-dev-macbert-target-nodict.json
+```
+
+**Dev candidate coverage & tone-error audit** (`results/qwen3.5-9b_dev_0shot_cedict_candidates/summary.json`): `CC-CEDICT ∪ train` covers **9,893/9,893 (100.00%)** of `dev` gold labels (mean 2.15 candidates/query, median 2, max 5, 205 single-candidate rows; all 9,893 queries have non-empty eligible train buckets, median 160 rows). Of 1,700 errors made by candidate-constrained Qwen ($\beta=0$), **1,097** (64.5%) are tone-only errors, giving a tone-correction ceiling of **93.90%** overall (90.07% hard, 82.37% non-majority).
+
+---
+
 ## Dev Results
 
 ### 1. Train Vector Cache Build Summary
@@ -173,16 +206,23 @@ The two dev evaluations used these commands:
 | Method | Overall | Hard (n=2,437) | Non-majority (n=777) | Text-disjoint (n=9,129) | Invalid | Mean Prompt Tokens | Inference Time | Output Directory |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
 | Train-majority baseline | 92.15% | 72.71% | 0.00% | 92.29% | 0.00% | — | — | — |
+| Memory vote alone (`uniform`, eligible bucket, no LLM) | 92.12% | 72.59% | 0.13% | 92.30% | 0.00% | — | 0.2s | `results/qwen3.5-9b_dev_memory_only_uniform` |
 | MacBERT `target` 1-NN *(no LLM)* | 98.15% | 94.99% | 85.46% | 98.24% | 0.00% | — | 2.8s *(enc+rank)* | `data/caches/macbert_target.npz` |
+| Memory vote alone (`macbert_target`, $\tau=0.02$, no LLM) | 98.28% | 95.40% | 85.20% | 98.37% | 0.00% | — | 2.9s *(enc+rank+vote)* | `results/qwen3.5-9b_dev_memory_only_macbert_target` |
 | Qwen 0-shot | 60.24% | 49.57% | 42.34% | 60.59% | 7.51% | — | — | `results/qwen3.5-9b_dev_0shot` |
+| Qwen 0-shot *(candidate-scored, no dict, $\beta=0$)* | 79.96% | 64.10% | 52.51% | 80.19% | 0.00% | 78.5 | 224.4s | `results/qwen3.5-9b_dev_0shot_candidates` |
 | Qwen 3-shot (train) | 72.39% | 59.54% | 46.07% | 72.76% | 0.00% | — | — | `results/qwen3.5-9b_dev_3shot` |
 | Qwen 0-shot + CC-CEDICT | 80.14% | 69.43% | 59.20% | 80.43% | 0.08% | — | — | `results/qwen3.5-9b_dev_0shot_cedict` |
+| Qwen 0-shot + CC-CEDICT *(candidate-scored, $\beta=0$)* | 82.82% | 73.20% | 63.06% | 83.23% | 0.00% | 146.5 | 434.8s | `results/qwen3.5-9b_dev_0shot_cedict_candidates` |
 | Qwen 3-shot + CC-CEDICT | 79.66% | 67.34% | 55.98% | 79.81% | 0.02% | — | — | `results/qwen3.5-9b_dev_3shot_cedict` |
 | Qwen + random per-reading (`k=5`, no dict, avg 7.1 ex) | 87.46% | 83.38% | 81.98% | 87.46% | 0.19% | 328.8 | 516.9s | `results/qwen3.5-9b_dev_rand_per_reading` |
 | Qwen + CC-CEDICT + random per-reading (`k=5`, avg 7.1 ex) | 91.78% | 88.59% | 89.45% | 91.80% | 0.03% | 388.0 | 579.3s | `results/qwen3.5-9b_dev_cedict_rand_per_reading` |
+| One-step JitRL (`uniform`, + CC-CEDICT, $\beta=4.0$) | 93.43% | 78.54% | 37.07% | 93.56% | 0.00% | 146.5 | 435.0s | `results/qwen3.5-9b_dev_jitrl_uniform` |
 | Qwen + MacBERT `target` (`k=5`, no dict, 5 ex) | 95.81% | 92.29% | 83.53% | 95.83% | 0.07% | 257.6 | 422.6s | `results/qwen3.5-9b_dev_macbert_target_k5` |
 | Qwen + CC-CEDICT + Qwen3-Embedding-0.6B (`last`, marked, no instr, `k=5`, 5 ex) | 96.09% | 93.15% | 89.45% | 96.09% | 0.01% | 308.5 | 476.6s | `results/qwen3.5-9b_dev_cedict_qwen3_emb_last_marked_k5` |
 | Qwen + CC-CEDICT + MacBERT `target` (`k=5`, 5 ex) | 97.09% | 94.34% | 89.45% | 97.16% | 0.01% | 316.6 | 459.1s | `results/qwen3.5-9b_dev_cedict_macbert_target_k5` |
+| One-step JitRL (`macbert_target`, no dict, $\tau=0.02, \beta=6.0$) | 97.65% | 94.01% | 81.60% | 97.81% | 0.00% | 78.5 | 227.5s | `results/qwen3.5-9b_dev_jitrl_macbert_target_nodict` |
+| One-step JitRL (`macbert_target`, + CC-CEDICT, $\tau=0.02, \beta=6.0$) | 98.29% | 95.61% | 85.71% | 98.38% | 0.00% | 146.5 | 437.7s | `results/qwen3.5-9b_dev_jitrl_macbert_target` |
 | LoRA + base zero-shot prompt | 98.57% | 96.72% | 85.97% | 98.63% | 0.00% | 78.5 | 165.0s | `results/qwen3.5-9b_dev_lora_full_eos` |
 | LoRA + CC-CEDICT | 98.31% | 95.77% | 84.94% | 98.41% | 0.00% | 146.5 | 230.7s | `results/qwen3.5-9b_dev_lora_full_eos_cedict` |
 
@@ -202,16 +242,18 @@ The two dev evaluations used these commands:
    On `non-majority` readings, `Qwen + CC-CEDICT + MacBERT target (k=5)` outperforms pure MacBERT `target` 1-NN by **+3.99 pp** (**89.45%** vs **85.46%**), confirming that Qwen uses the retrieved sentences and dictionary glosses for genuine contextual disambiguation rather than blindly copying the top neighbor. Conversely, pure MacBERT 1-NN is still slightly higher overall (**98.15%** vs **97.09%**) and on `hard` (**94.99%** vs **94.34%**) because it rarely flips majority readings incorrectly. This complementarity directly motivates **Method 4 (one-step JitRL)**, which combines Qwen's candidate log-probabilities with similarity-weighted memory votes over the full character bucket.
 5. **Shortlist sizing for Stretch Method 6 (reranker).**
    MacBERT `target` reaches **99.81%** overall `hit@20` (99.84% `hard`, 97.55% `non-majority`), confirming a top-20 shortlist captures almost all recoverable gold readings.
+6. **Candidate-constrained scoring and one-step JitRL (Method 4) match LoRA + CC-CEDICT with frozen weights.**
+   Scoring `CC-CEDICT ∪ train` candidates with summed token log-probability including `<|im_end|>` ($\beta=0$) improves frozen Qwen + CC-CEDICT by **+2.68 pp** overall (`82.82%` vs `80.14%`), **+3.77 pp** on `hard` (`73.20%` vs `69.43%`), and **+3.86 pp** on `non-majority` (`63.06%` vs `59.20%`) with zero invalid outputs. Adding uniform train-frequency adjustment (`jitrl_uniform`, $\beta=4.0$) raises overall accuracy to **93.43%** (+10.61 pp over $\beta=0$, +1.28 pp over train-majority) but drops non-majority accuracy to `37.07%`. Replacing uniform weights with full-bucket MacBERT target-similarity weights (`jitrl_similarity`, pilot-selected $\tau=0.02, \beta=6.0$) jumps to **98.29%** overall (`9,724/9,893`), **95.61%** `hard`, **85.71%** `non-majority`, and **98.38%** `text-disjoint`—beating MacBERT top-5 RAG by **+1.20 pp** overall (+119 queries) at less than half the prompt length (146.5 vs 316.6 mean tokens) and matching LoRA + CC-CEDICT (`98.31%`, 2 queries apart) while outperforming it on `non-majority` (`85.71%` vs `84.94%`). Compared to the matched similarity memory-vote-alone control at $\tau=0.02$ (`98.28%` overall, `95.40%` hard, `85.20%` non-majority), JitRL and memory-vote-alone disagree on 61/9,893 queries, with JitRL winning 31 vs 30 overall (+5 net on `hard`, +4 net on `non-majority`, 18 vs 14). Dropping CC-CEDICT definitions from Qwen's prompt while keeping the same candidate set and $(\tau=0.02, \beta=6.0)$ reduces candidate-scored $\beta=0$ accuracy from `82.82%` to `79.96%` (`64.10%` hard, `52.51%` non-majority) and lowers JitRL from `98.29%` to **97.65%** (`94.01%` hard, `81.60%` non-majority, `97.81%` text-disjoint, 227.5s, 78.5 mean prompt tokens)—confirming that CC-CEDICT definitions meaningfully improve Qwen's base log-probabilities for JitRL (+0.64 pp overall, +1.60 pp hard, +4.12 pp non-majority), while no-dict JitRL still beats no-dict MacBERT top-5 RAG (`95.81%`) by +1.84 pp in roughly half the latency.
 
 ---
 
 ## Pending `dev` Checks Before Freezing for `test`
 
-- [ ] Dictionary-only, candidate-constrained Qwen control (`dev`) + candidate coverage & tone-error audit
+- [x] Dictionary-only, candidate-constrained Qwen control (`dev`) + candidate coverage & tone-error audit
 - [ ] Method 1 five-total random control (`--random-examples same-char --examples-k 5`) on `dev`
 - [ ] Method 2 end-to-end `dev` controls with `macbert_mean.npz` and `bge_small_cls.npz` *(Stretch `Qwen/Qwen3-Embedding-0.6B` completed above)*
 - [x] Method 3 LoRA with end-of-turn supervision trained and evaluated on dev with both prompts
-- [ ] Method 4 one-step JitRL (temperature & $\beta$ tuning, uniform-weight control, memory-vote-alone control) on `dev`
+- [x] Method 4 one-step JitRL + uniform & memory-vote-alone controls on `dev` *(evaluated with pilot-selected $\tau=0.02, \beta=6.0$; full `dev` sweep optional using cached `option_logits`)*
 - [ ] Second model family + smaller Qwen comparison on `dev`
 
 ---

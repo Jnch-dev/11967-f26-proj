@@ -1,0 +1,18 @@
+{
+  "out_dir": "results/qwen3.5-9b_pilot_jitrl_sweep_macbert_target",
+  "split": "pilot",
+  "pilot_dir": "data",
+  "train_dir": "external/g2pM/data",
+  "cedict": "data/cedict.txt.gz",
+  "candidate_scores": "results/qwen3.5-9b_pilot_0shot_cedict_candidates/predictions.jsonl",
+  "retriever_cache": "data/caches/macbert_target.npz",
+  "retriever_batch_size": 256,
+  "temperatures": [0.01, 0.02, 0.05, 0.07, 0.1, 0.2, 0.5, 1.0],
+  "betas": [0.5, 1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0, 30.0],
+  "include_uniform_control": true,
+  "include_memory_only_control": true,
+  "include_beta_zero_control": true,
+  "select_metric": "overall",
+  "save_best_predictions": true,
+  "log_top_neighbors": 5
+}

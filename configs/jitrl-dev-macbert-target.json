@@ -1,0 +1,15 @@
+{
+  "out_dir": "results/qwen3.5-9b_dev_jitrl_macbert_target",
+  "split": "dev",
+  "pilot_dir": "data",
+  "train_dir": "external/g2pM/data",
+  "cedict": "data/cedict.txt.gz",
+  "candidate_scores": "results/qwen3.5-9b_dev_0shot_cedict_candidates/predictions.jsonl",
+  "retriever_cache": "data/caches/macbert_target.npz",
+  "retriever_batch_size": 256,
+  "mode": "jitrl",
+  "weighting": "similarity",
+  "temperature": 0.02,
+  "beta": 6.0,
+  "log_top_neighbors": 5
+}

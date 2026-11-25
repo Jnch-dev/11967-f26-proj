@@ -1,0 +1,13 @@
+{
+  "out_dir": "results/qwen3.5-9b_dev_jitrl_uniform",
+  "split": "dev",
+  "pilot_dir": "data",
+  "train_dir": "external/g2pM/data",
+  "cedict": "data/cedict.txt.gz",
+  "candidate_scores": "results/qwen3.5-9b_dev_0shot_cedict_candidates/predictions.jsonl",
+  "mode": "jitrl",
+  "weighting": "uniform",
+  "temperature": null,
+  "beta": 4.0,
+  "log_top_neighbors": 5
+}
