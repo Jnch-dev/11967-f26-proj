@@ -33,7 +33,7 @@ from pathlib import Path
 
 from pypinyin import Style, pinyin
 
-from cpp_data import load, reading_counts
+from polyphone.cpp_data import load, reading_counts
 
 LABEL_RE = re.compile(r"^[a-z:]+[1-5]$")
 

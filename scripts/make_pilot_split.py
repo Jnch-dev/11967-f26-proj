@@ -4,7 +4,7 @@ import argparse
 import random
 from pathlib import Path
 
-from cpp_data import MARK, hard_characters, load, reading_counts
+from polyphone.cpp_data import MARK, hard_characters, load, reading_counts
 
 PILOT_SIZE = 500
 SEED = 42

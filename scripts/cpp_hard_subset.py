@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 
-from cpp_data import hard_characters, load, reading_counts
+from polyphone.cpp_data import hard_characters, load, reading_counts
 
 
 def main(data_dir):

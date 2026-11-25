@@ -34,6 +34,11 @@ All accuracy metrics use the repository's normalized pinyin parser (`prediction`
 .venv/bin/python scripts/build_retrieval_cache.py \
   --model BAAI/bge-small-zh-v1.5 --pooling cls \
   --out data/caches/bge_small_cls.npz
+
+# Stretch causal-decoder control: Qwen3-Embedding-0.6B last-token pooling with marked target
+.venv/bin/python scripts/build_retrieval_cache.py \
+  --model Qwen/Qwen3-Embedding-0.6B --pooling last --mark-target \
+  --out data/caches/qwen3_emb_0.6b_last_marked.npz
 ```
 
 ### 2. Standalone Retrieval Evaluation on `dev` (No LLM)
@@ -42,6 +47,9 @@ All accuracy metrics use the repository's normalized pinyin parser (`prediction`
 .venv/bin/python scripts/eval_retrieval.py --split dev --cache data/caches/macbert_target.npz
 .venv/bin/python scripts/eval_retrieval.py --split dev --cache data/caches/macbert_mean.npz
 .venv/bin/python scripts/eval_retrieval.py --split dev --cache data/caches/bge_small_cls.npz
+.venv/bin/python scripts/eval_retrieval.py --split dev --cache data/caches/qwen3_emb_0.6b_last_marked.npz
+.venv/bin/python scripts/eval_retrieval.py --split dev --cache data/caches/qwen3_emb_0.6b_last_marked.npz \
+  --query-instruction "检索与句中【】内单字用法和普通话读音相同的例句。"
 ```
 
 ### 3. End-to-End `Qwen/Qwen3.5-9B` Evaluation on `dev`
@@ -88,6 +96,12 @@ All accuracy metrics use the repository's normalized pinyin parser (`prediction`
   --split dev --cedict data/cedict.txt.gz --semantic-examples \
   --retriever-cache data/caches/macbert_target.npz --examples-k 5 \
   --out-dir results/qwen3.5-9b_dev_cedict_macbert_target_k5
+
+# Method 2 (Stretch): CC-CEDICT definitions + Qwen3-Embedding-0.6B last-token retrieval (marked, no instr, k=5)
+.venv/bin/python scripts/run_eval.py \
+  --split dev --cedict data/cedict.txt.gz --semantic-examples \
+  --retriever-cache data/caches/qwen3_emb_0.6b_last_marked.npz --examples-k 5 \
+  --out-dir results/qwen3.5-9b_dev_cedict_qwen3_emb_last_marked_k5
 ```
 
 ---
@@ -101,14 +115,17 @@ All accuracy metrics use the repository's normalized pinyin parser (`prediction`
 | `data/caches/macbert_target.npz` | `hfl/chinese-macbert-base` | `target` | 768 | 12.90s *(vectorized; 15.78s initial)* |
 | `data/caches/macbert_mean.npz` | `hfl/chinese-macbert-base` | `mean` | 768 | 12.53s |
 | `data/caches/bge_small_cls.npz` | `BAAI/bge-small-zh-v1.5` | `cls` | 512 | 3.26s |
+| `data/caches/qwen3_emb_0.6b_last_marked.npz` | `Qwen/Qwen3-Embedding-0.6B` | `last` *(marked)* | 1024 | 36.79s |
 
 ### 2. Standalone Exact-Character Bucket Retrieval on `dev` (`n = 9,893`)
 
 | Encoder + Pooling | Overall hit@1 | Overall hit@5 | Overall hit@20 | Overall MRR | Hard hit@1 | Non-maj hit@1 | Non-maj hit@5 | Non-maj hit@20 | Text-disjoint hit@1 | Query Enc + Rank |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **MacBERT (`target`)** | **98.15%** (9,710) | **99.48%** (9,842) | **99.81%** (9,874) | **0.9876** | **94.99%** | **85.46%** (664/777) | **94.08%** (731/777) | **97.55%** (758/777) | **98.24%** | 2.21s + 0.58s |
-| MacBERT (`mean`) | 95.83% (9,480) | 99.03% (9,797) | 99.68% (9,861) | 0.9729 | 88.26% | 71.69% (557/777) | 88.93% (691/777) | 96.01% (746/777) | 95.93% | 2.21s + 0.50s |
+| **MacBERT (`target`)** | **98.15%** (9,710) | **99.48%** (9,842) | **99.81%** (9,874) | **0.9876** | **94.99%** | **85.46%** (664/777) | **94.08%** (731/777) | **97.55%** (758/777) | **98.24%** | 2.27s + 0.58s |
+| Qwen3-Embedding-0.6B (`last`, marked, no instr) | 95.99% (9,496) | 99.18% (9,812) | 99.71% (9,864) | 0.9739 | 88.47% | 72.84% (566/777) | 90.60% (704/777) | 96.27% (748/777) | 96.09% | 5.56s + 0.51s |
+| Qwen3-Embedding-0.6B (`last`, marked + Chinese instr) | 95.26% (9,424) | 98.92% (9,786) | 99.73% (9,866) | 0.9691 | 85.31% | 66.92% (520/777) | 87.39% (679/777) | 96.53% (750/777) | 95.31% | 8.37s + 0.51s |
 | BGE-small (`cls`) | 95.94% (9,491) | 99.17% (9,811) | 99.74% (9,867) | 0.9738 | 88.06% | 72.20% (561/777) | 90.99% (707/777) | 96.65% (751/777) | 96.05% | 0.85s + 0.47s |
+| MacBERT (`mean`) | 95.83% (9,480) | 99.03% (9,797) | 99.68% (9,861) | 0.9729 | 88.26% | 71.69% (557/777) | 88.93% (691/777) | 96.01% (746/777) | 95.93% | 2.21s + 0.50s |
 
 ### 3. End-to-End `Qwen/Qwen3.5-9B` Comparison on `dev` (`n = 9,893`)
 
@@ -123,14 +140,15 @@ All accuracy metrics use the repository's normalized pinyin parser (`prediction`
 | Qwen + random per-reading (`k=5`, no dict, avg 7.1 ex) | 87.46% | 83.38% | 81.98% | 87.46% | 0.19% | 328.8 | 516.9s | `results/qwen3.5-9b_dev_rand_per_reading` |
 | Qwen + CC-CEDICT + random per-reading (`k=5`, avg 7.1 ex) | 91.78% | 88.59% | **89.45%** | 91.80% | 0.03% | 388.0 | 579.3s | `results/qwen3.5-9b_dev_cedict_rand_per_reading` |
 | Qwen + MacBERT `target` (`k=5`, no dict, 5 ex) | 95.81% | 92.29% | 83.53% | 95.83% | 0.07% | **257.6** | **422.6s** | `results/qwen3.5-9b_dev_macbert_target_k5` |
+| Qwen + CC-CEDICT + Qwen3-Embedding-0.6B (`last`, marked, no instr, `k=5`, 5 ex) | 96.09% | 93.15% | **89.45%** | 96.09% | **0.01%** | 308.5 | 476.6s | `results/qwen3.5-9b_dev_cedict_qwen3_emb_last_marked_k5` |
 | **Qwen + CC-CEDICT + MacBERT `target` (`k=5`, 5 ex)** | **97.09%** | **94.34%** | **89.45%** | **97.16%** | **0.01%** | 316.6 | 459.1s | `results/qwen3.5-9b_dev_cedict_macbert_target_k5` |
 
 ---
 
 ## Analysis & Key Findings (`dev`)
 
-1. **Target-token pooling decisively outperforms whole-sentence embeddings.**
-   Holding the encoder completely fixed (`hfl/chinese-macbert-base`), reading out the target character's contextual hidden state (`target`) beats mean pooling (`mean`) by **+2.32 pp** overall `hit@1`, **+6.73 pp** on `hard` `hit@1`, and **+13.77 pp** on `non-majority` `hit@1` (**85.46%** vs **71.69%**) — and **+5.15 pp** on `non-majority` `hit@5` (**94.08%** vs **88.93%**). It similarly outperforms `BAAI/bge-small-zh-v1.5` (`cls`) by **+13.26 pp** on `non-majority` `hit@1` and **+3.09 pp** on `non-majority` `hit@5`, at identical query encoding cost to `mean` pooling (2.21s for 9,893 queries).
+1. **Target-token pooling decisively outperforms whole-sentence embeddings — including a 6× larger causal-decoder embedder.**
+   Holding the encoder completely fixed (`hfl/chinese-macbert-base`), reading out the target character's contextual hidden state (`target`) beats mean pooling (`mean`) by **+2.32 pp** overall `hit@1`, **+6.73 pp** on `hard` `hit@1`, and **+13.77 pp** on `non-majority` `hit@1` (**85.46%** vs **71.69%**) — and **+5.15 pp** on `non-majority` `hit@5` (**94.08%** vs **88.93%**). It similarly outperforms both `BAAI/bge-small-zh-v1.5` (`cls`, **+13.26 pp** non-majority `hit@1`) and `Qwen/Qwen3-Embedding-0.6B` (`last` with marked target, **+12.62 pp** non-majority `hit@1`, **+3.48 pp** non-majority `hit@5`). End-to-end with `Qwen/Qwen3.5-9B` + CC-CEDICT at the same 5-example budget, MacBERT `target` still beats `Qwen3-Embedding-0.6B` by **+1.00 pp** overall (**97.09%** vs **96.09%**, +99 queries), **+1.19 pp** on `hard` (**94.34%** vs **93.15%**), and **+1.07 pp** on `text-disjoint` (**97.16%** vs **96.09%**) while encoding queries 2.4× faster (2.27s vs 5.56s). Adding a Chinese query instruction (`指令：...\n句子：`) to `Qwen3-Embedding-0.6B` degraded retrieval (`72.84%` → `66.92%` non-majority `hit@1`), likely due to asymmetric query/passage mismatch and template divergence from Qwen3-Embedding's English `Instruct: ...\nQuery:` pretraining format.
 2. **Semantic retrieval outperforms random per-reading examples despite a smaller example budget.**
    `Qwen + CC-CEDICT + MacBERT target (k=5)` reaches **97.09%** overall (**+5.31 pp** over `CC-CEDICT + random per-reading`'s 91.78% and **+4.94 pp** over the 92.15% train-majority baseline) and **94.34%** on `hard` (**+5.75 pp**). Without CC-CEDICT, MacBERT `target` improves overall accuracy by **+8.35 pp** over no-dict random per-reading (95.81% vs 87.46%). Note that `random per-reading` samples up to 5 examples *per CC-CEDICT reading* (mean 7.13 examples, up to 15), whereas semantic retrieval uses a fixed 5-example total budget—so the shorter prompts (316.6 vs 388.0 mean tokens) and lower LLM inference time (459.1s vs 579.3s) are a direct result of the smaller example budget rather than an apples-to-apples latency gain. Isolating the effect of ranking at an equal 5-example budget requires the pending `--random-examples same-char --examples-k 5` control (where semantic retrieval adds ~2.8s of query encoding + ranking overhead).
 3. **CC-CEDICT definitions remain strongly complementary to top-5 semantic examples.**
@@ -146,7 +164,7 @@ All accuracy metrics use the repository's normalized pinyin parser (`prediction`
 
 - [ ] Dictionary-only, candidate-constrained Qwen control (`dev`) + candidate coverage & tone-error audit
 - [ ] Method 1 five-total random control (`--random-examples same-char --examples-k 5`) on `dev`
-- [ ] Method 2 end-to-end `dev` controls with `macbert_mean.npz` and `bge_small_cls.npz` (and optional Stretch `Qwen/Qwen3-Embedding-0.6B`)
+- [ ] Method 2 end-to-end `dev` controls with `macbert_mean.npz` and `bge_small_cls.npz` *(Stretch `Qwen/Qwen3-Embedding-0.6B` completed above)*
 - [ ] Method 3 LoRA fine-tuning and checkpoint selection on `dev`
 - [ ] Method 4 one-step JitRL (temperature & $\beta$ tuning, uniform-weight control, memory-vote-alone control) on `dev`
 - [ ] Second model family + smaller Qwen comparison on `dev`

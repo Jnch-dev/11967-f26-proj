@@ -17,4 +17,11 @@ setup(
         for line in requirements.splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     ],
+    entry_points={
+        "console_scripts": [
+            "polyphone-eval=polyphone.cli.run_eval:main",
+            "polyphone-build-cache=polyphone.cli.build_retrieval_cache:main",
+            "polyphone-eval-retrieval=polyphone.cli.eval_retrieval:main",
+        ],
+    },
 )

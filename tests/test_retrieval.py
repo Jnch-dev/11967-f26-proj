@@ -1,6 +1,5 @@
 import io
 import json
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -15,11 +14,7 @@ from tokenizers.pre_tokenizers import Split
 from tokenizers.processors import TemplateProcessing
 from transformers import BertConfig, BertModel, PreTrainedTokenizerFast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-
-import build_retrieval_cache
-import eval_retrieval
-import run_eval
+from polyphone.cli import build_retrieval_cache, eval_retrieval, run_eval
 from polyphone.examples import TrainIndex
 from polyphone.retrieval import (
     FrozenEncoder,

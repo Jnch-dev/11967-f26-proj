@@ -1,17 +1,14 @@
 import io
 import json
 import random
-import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-
-import run_eval
 from polyphone.cedict import dictionary_context
+from polyphone.cli import run_eval
 from polyphone.examples import (
     TrainIndex,
     format_examples,
