@@ -22,6 +22,7 @@ setup(
             "polyphone-eval=polyphone.cli.run_eval:main",
             "polyphone-build-cache=polyphone.cli.build_retrieval_cache:main",
             "polyphone-eval-retrieval=polyphone.cli.eval_retrieval:main",
+            "polyphone-jitrl=polyphone.cli.run_jitrl:main",
         ],
     },
 )

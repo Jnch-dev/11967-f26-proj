@@ -7,6 +7,7 @@ import statistics
 import time
 from pathlib import Path
 
+from polyphone.candidates import argmax_reading, candidates_for_char, softmax_scores
 from polyphone.cedict import load_cedict
 from polyphone.cpp_data import hard_characters, load, reading_counts
 from polyphone.examples import (
@@ -27,7 +28,7 @@ from polyphone.retrieval import (
     hit_rate_by_slice,
     load_or_build_train_vectors,
 )
-from polyphone.scoring import parse_reading, scores, strict_reading
+from polyphone.scoring import candidate_coverage, error_audit, parse_reading, scores, strict_reading
 
 
 NEUTRAL_PROMPT = (
@@ -92,6 +93,8 @@ def main(argv=None):
     parser.add_argument("--cedict", type=Path, help="CC-CEDICT v1 file (adds dictionary definitions to <RAG> unless --no-dict-context)")
     parser.add_argument("--no-dict-context", action="store_true",
                         help="Omit CC-CEDICT definitions from <RAG> (e.g. keep only per-reading example sentences)")
+    parser.add_argument("--candidate-scoring", action="store_true",
+                        help="Score each character's candidate readings (CC-CEDICT union train) by summed token log-probability including EOS")
     args = parser.parse_args(argv)
     if args.batch_size < 1 or (args.limit is not None and args.limit < 1):
         parser.error("batch size and limit must be positive")
@@ -118,6 +121,8 @@ def main(argv=None):
         parser.error("--random-examples per-reading requires --cedict")
     if args.no_dict_context and not args.cedict:
         parser.error("--no-dict-context requires --cedict")
+    if args.candidate_scoring and not args.cedict:
+        parser.error("--candidate-scoring requires --cedict")
     include_dict = bool(args.cedict) and not args.no_dict_context
     dictionary = load_cedict(args.cedict) if args.cedict else {}
     if args.cedict and not dictionary:
@@ -216,19 +221,48 @@ def main(argv=None):
                     marked_sentence=marked,
                     rag_context=optional_rag_context(char, readings if include_dict else None, examples),
                 ))
-            raws, prompt_tokens, elapsed, stops = model.generate_batch_with_stops(prompts)
+            if args.candidate_scoring:
+                batch_candidates = [candidates_for_char(char, dictionary, counts) for _, _, char, _ in batch]
+                option_logits_batch, prompt_tokens, elapsed = model.score_candidates_batch(
+                    prompts, batch_candidates, seq_batch_size=args.batch_size
+                )
+                raws = [None] * len(batch)
+                stops = [None] * len(batch)
+            else:
+                batch_candidates = [None] * len(batch)
+                option_logits_batch = [None] * len(batch)
+                raws, prompt_tokens, elapsed, stops = model.generate_batch_with_stops(prompts)
             inference_seconds += elapsed
-            for offset, (row, raw, n_tokens, examples, example_scores) in enumerate(
-                zip(batch, raws, prompt_tokens, batch_examples, batch_scores, strict=True)
+            for offset, (row, raw, n_tokens, examples, example_scores, row_candidates, opt_logits) in enumerate(
+                zip(
+                    batch,
+                    raws,
+                    prompt_tokens,
+                    batch_examples,
+                    batch_scores,
+                    batch_candidates,
+                    option_logits_batch,
+                    strict=True,
+                )
             ):
                 sentence, position, char, gold = row
+                if args.candidate_scoring:
+                    prediction = argmax_reading(opt_logits)
+                    strict_pred = prediction
+                else:
+                    prediction = parse_reading(raw)
+                    strict_pred = strict_reading(raw)
                 record = dict(index=start + offset, sentence=sentence, position=position,
                               char=char, gold=gold, hard=char in hard,
                               text_disjoint=sentence not in train_index.sentences,
-                              raw=raw, prediction=parse_reading(raw),
-                              strict_prediction=strict_reading(raw), option_logits=None,
+                              raw=raw, prediction=prediction,
+                              strict_prediction=strict_pred, option_logits=opt_logits,
                               majority=majority.get(char), prompt=prompts[offset],
                               prompt_tokens=n_tokens, stop_token_id=stops[offset])
+                if args.candidate_scoring:
+                    record["candidates"] = row_candidates
+                    record["option_probabilities"] = softmax_scores(opt_logits)
+                    record["gold_in_candidates"] = gold in row_candidates
                 if args.cedict:
                     record["dictionary_readings"] = sorted(dictionary.get(char, {}))
                 if args.random_examples or args.semantic_examples:
@@ -244,13 +278,24 @@ def main(argv=None):
                 stream.write(json.dumps(record, ensure_ascii=False) + "\n")
             stream.flush()
     summary = dict(split=args.split, model=args.model, revision=model.revision, prompt=prompt, prompt_template=template,
-                   batch_size=args.batch_size, max_new_tokens=model.max_new_tokens, do_sample=model.do_sample,
-                   enable_thinking=model.enable_thinking, model_scores=scores(records, "prediction"),
+                   batch_size=args.batch_size,
+                   max_new_tokens=None if args.candidate_scoring else model.max_new_tokens,
+                   do_sample=None if args.candidate_scoring else model.do_sample,
+                   enable_thinking=model.enable_thinking,
+                   candidate_scoring=args.candidate_scoring,
+                   model_scores=scores(records, "prediction"),
                    strict_scores=scores(records, "strict_prediction"),
                    majority_scores=scores(records, "majority"),
+                   error_audit=error_audit(records, "prediction"),
                    prompt_tokens=_count_stats([r["prompt_tokens"] for r in records]),
                    inference_seconds=inference_seconds,
                    seconds_per_query=inference_seconds / len(records) if records else None)
+    if args.candidate_scoring:
+        summary.update(
+            candidate_inventory="cedict_union_train",
+            candidate_include_eos=True,
+            candidate_coverage=candidate_coverage(records),
+        )
     if args.adapter:
         summary["adapter"] = str(args.adapter)
     if args.few_shot:
