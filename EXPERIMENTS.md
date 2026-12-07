@@ -180,6 +180,65 @@ Hyperparameters ($\tau$, $\beta$) are stored in versioned JSON configs under `co
 
 ---
 
+## Method 5 · Token-Level JitRL (Stretch)
+
+Apply similarity-weighted memory adjustment at **each decoding step** over a canonical BPE token-ID trie (including `<|im_end|>`) using frozen `data/caches/macbert_target.npz` weights $w_i = \operatorname{softmax}(s_i/\tau)$, damped Bellman max-backup $\widehat Q(u \mid x, p) = \max_{a \in \mathcal{C}(x, p, u)} W_{\text{leaf}}(a) / (\epsilon + M(p))$ (`epsilon = 0.05`), and next-token score $s_t(u) = \ell_t^{\text{vocab}}(u) + \beta_{\text{eff}} \widehat Q(u \mid x, p)$. Supports both **trie-constrained** (`constrain_to_trie=true`, greedy $B=1$ or exact trie beam $B=5$) and **unconstrained full-vocabulary** (`constrain_to_trie=false`, decoded-string trie synchronization over all 248,064 tokens) decoding with single-prefill KV caching.
+
+**Pilot hyperparameter check (`n = 500`):** Stage-1 per-token candidate scoring on `pilot` matched `82.20%` (`411/500`, `38.1s`). The pilot sweep (`configs/token-jitrl-pilot-sweep.json`) selected $(\tau=0.02, \beta=6.0, \epsilon=0.0)$ for `token_jitrl_greedy_max` (`98.20%` overall, `96.40%` hard, `95.65%` non-majority, `98.06%` text-disjoint) and $(\tau=0.02, \beta=6.0, \epsilon=0.05)$ for `token_jitrl_beam_max` (tied at `98.20%`), matching Method 4's $(\tau=0.02, \beta=6.0)$. We retain $(\tau=0.02, \beta=6.0, \epsilon=0.05)$ as the primary matched setting on `dev` and report all sweep arms below.
+
+```bash
+# Pilot sanity & hyperparameter check (n = 500)
+.venv/bin/python scripts/run_eval.py \
+  --split pilot --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a \
+  --cedict data/cedict.txt.gz --candidate-scoring --batch-size 32 \
+  --out-dir results/qwen3.5-9b_pilot_0shot_cedict_token_candidates
+.venv/bin/python scripts/run_token_jitrl.py --config configs/token-jitrl-pilot-sweep.json --sweep
+
+# Dev Stage-1 per-token candidate scoring (verifies beta=0 complete-reading = 82.82%)
+.venv/bin/python scripts/run_eval.py \
+  --split dev --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a \
+  --cedict data/cedict.txt.gz --candidate-scoring --batch-size 32 \
+  --out-dir results/qwen3.5-9b_dev_0shot_cedict_token_candidates
+
+# Dev offline constrained evaluations & full ablation sweep
+.venv/bin/python scripts/run_token_jitrl.py --config configs/token-jitrl-dev-macbert-target.json
+.venv/bin/python scripts/run_token_jitrl.py --config configs/token-jitrl-dev-tone-only.json
+.venv/bin/python scripts/run_token_jitrl.py --config configs/token-jitrl-dev-sweep.json --sweep
+
+# Dev online single-prefill KV-cached runs (constrained, unconstrained union, unconstrained train_only)
+.venv/bin/python scripts/run_token_jitrl.py --config configs/token-jitrl-dev-macbert-target-online.json
+.venv/bin/python scripts/run_token_jitrl.py --config configs/token-jitrl-dev-macbert-target-unconstrained.json
+.venv/bin/python scripts/run_token_jitrl.py --config configs/token-jitrl-dev-macbert-target-unconstrained-train-only.json
+```
+
+### Method 5 Ablation Ladder on `dev` (`n = 9,893`)
+
+| Variant | Overall | Hard (n=2,437) | Non-majority (n=777) | Text-disjoint (n=9,129) | Invalid | Mean Prompt Tokens | Inference Time | Output Directory |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Constrained greedy ($\beta=0$, `beta_zero_greedy`) | 82.96% (8,207) | 72.71% | 62.81% | 83.37% | 0.00% | 146.5 | 443.1s *(Stage-1)* | `results/qwen3.5-9b_dev_token_jitrl_sweep_macbert_target` |
+| Constrained beam $B=5$ ($\beta=0$, `beta_zero_beam`) | 82.82% (8,193) | 73.20% | 63.06% | 83.23% | 0.00% | 146.5 | 443.1s *(Stage-1)* | `results/qwen3.5-9b_dev_0shot_cedict_token_candidates` |
+| Memory-only trie (`uniform`, no LLM) | 92.12% (9,113) | 72.59% | 0.13% | 92.30% | 0.00% | — | 0.2s | `results/qwen3.5-9b_dev_token_jitrl_sweep_macbert_target` |
+| Memory-only trie (`macbert_target`, $\tau=0.02$, no LLM) | 98.28% (9,723) | 95.40% | 85.20% | 98.37% | 0.00% | — | 2.9s | `results/qwen3.5-9b_dev_token_jitrl_sweep_macbert_target` |
+| Token JitRL `tone_only` ($\tau=0.02, \beta=6.0, \epsilon=0.05$) | 92.80% (9,181) | 86.95% | 74.13% | 93.16% | 0.00% | 146.5 | 446.5s *(offline)* | `results/qwen3.5-9b_dev_token_jitrl_tone_only` |
+| Token JitRL `tone_only` *(dev-sweep best: $\beta=4.0, \epsilon=0$)* | 92.84% (9,185) | 87.03% | 74.52% | 93.21% | 0.00% | 146.5 | 446.5s *(offline)* | `results/qwen3.5-9b_dev_token_jitrl_sweep_macbert_target` |
+| Token JitRL `uniform` *(dev-sweep best: $\beta=6.0, \epsilon=0$)* | 93.45% (9,245) | 78.38% | 30.24% | 93.54% | 0.00% | 146.5 | 446.5s *(offline)* | `results/qwen3.5-9b_dev_token_jitrl_sweep_macbert_target` |
+| Token JitRL constrained greedy `max` / `sum` ($\tau=0.02, \beta=6.0, \epsilon=0.05$, offline) | 98.30% (9,725) | 95.69% | 85.97% | 98.37% | 0.00% | 146.5 | 446.5s *(offline)* | `results/qwen3.5-9b_dev_token_jitrl_macbert_target` |
+| Token JitRL constrained beam $B=5$ `max` / `sum` ($\tau=0.02, \beta=6.0, \epsilon=0.05$) | 98.30% (9,725) | 95.73% | 85.84% | 98.36% | 0.00% | 146.5 | 446.5s *(offline)* | `results/qwen3.5-9b_dev_token_jitrl_sweep_macbert_target` |
+| **Token JitRL constrained greedy `max` (online KV-cached)** | **98.30% (9,725)** | **95.69%** | **85.97%** | **98.37%** | **0.00%** | **146.5** | **236.3s** *(233.3s LLM)* | `results/qwen3.5-9b_dev_token_jitrl_macbert_target_online` |
+| **Token JitRL unconstrained full-vocab (`cedict_union_train`, online KV)** | **98.30% (9,725)** | **95.69%** | **85.97%** | **98.37%** | **0.00%** | **146.5** | **234.9s** *(232.0s LLM)* | `results/qwen3.5-9b_dev_token_jitrl_macbert_target_unconstrained` |
+| **Token JitRL unconstrained full-vocab (`train_only`, online KV)** | **98.30% (9,725)** | **95.69%** | **85.97%** | **98.37%** | **0.00%** | **146.5** | **237.7s** *(234.7s LLM)* | `results/qwen3.5-9b_dev_token_jitrl_macbert_target_unconstrained_train_only` |
+| Token JitRL constrained greedy *(dev-sweep best: $\tau=0.02, \beta=10, \epsilon=0.1$)* | 98.36% (9,731) | 95.65% | 85.84% | 98.46% | 0.00% | 146.5 | 446.5s *(offline)* | `results/qwen3.5-9b_dev_token_jitrl_sweep_macbert_target/best` |
+| Token JitRL constrained beam $B=5$ *(dev-sweep best: $\tau=0.02, \beta=15, \epsilon=0.05$)* | 98.38% (9,733) | 95.81% | 85.84% | 98.48% | 0.00% | 146.5 | 446.5s *(offline)* | `results/qwen3.5-9b_dev_token_jitrl_sweep_macbert_target` |
+
+**Key Method 5 Diagnostics (`predictions.jsonl` & `step_trace`):**
+- **Exact online parity & 1.85× speedup:** Online KV-cached constrained greedy (`236.3s` total = `233.3s` Qwen + `2.9s` retrieval/Q) had **0/9,893 prediction disagreements** with offline decoding (`446.5s`), running **1.85× faster** than Method 4 (`437.7s`) and matching `LoRA + CC-CEDICT` (`230.7s`).
+- **Baselines comparison:** At the matched pilot-selected setting ($\tau=0.02, \beta=6.0, \epsilon=0.05$), Token-Level JitRL (`98.30%`, `9,725/9,893`) beats free generation `Qwen 0-shot + CC-CEDICT` (`80.14%`) by **+18.16 pp**, candidate-constrained $\beta=0$ (`82.82%`) by **+15.48 pp**, and Method 4 One-Step JitRL (`98.29%`) by +1 query (**5 disagreements**: Token JitRL wins 3 vs. 2 on `番`, `吓`, `晕` vs. `乐`, `陂`), while essentially tying `LoRA + CC-CEDICT` (`98.31%`; **203 disagreements**, 101 vs. 102) and beating it by **+1.03 pp** on `non-majority` (`85.97%` vs. `84.94%`).
+- **Bellman `max` vs. `sum` & Greedy ($B=1$) vs. Exact Trie Beam ($B=5$):** At $(\tau=0.02, \beta=6.0, \epsilon=0.05)$, `max` and `sum` had **0/9,893 disagreements** for both $B=1$ and $B=5$; across the full 144-setting `dev` sweep they diverged on 14 settings (primarily softer $\tau \in \{0.05, 0.1\}$ where `max` consistently won at higher $\beta$, e.g. +2 queries at $\tau=0.1, \beta=15$). Greedy ($B=1$) vs. exact trie beam ($B=5$) disagreed on **6/9,893 queries** at $(\tau=0.02, \beta=6.0, \epsilon=0.05)$ (3–3 tie overall: `柏`/`薄`/`缪` for $B=5$ vs. `圈`/`恶`/`吓` for $B=1$; at $\beta=0$ they disagreed on 142 queries, 74–60–8 in favor of greedy). Crucially, $\epsilon=0.05$ denominator shrinkage protected beam search from sparse-prefix outlier blow-up: at $(\tau=0.02, \beta=6.0)$, $B=5$ dropped from `98.30%` (`9,725`) at $\epsilon=0.05$ to `98.18%` (`9,713`, **−12 queries**) at $\epsilon=0.0$.
+- **Tone-only ablation vs. `93.90%` tone-correction ceiling:** Restricting $+\beta \widehat Q_t$ to pure tone-branching steps (`mode="tone_only"`, $\tau=0.02, \beta=6.0, \epsilon=0.05$) reached **92.80%** (`9,181/9,893`, `86.95%` hard, `74.13%` non-majority; `92.84%` at $\beta=4.0$)—capturing nearly all of the `93.90%` complete-reading tone-correction ceiling (`93.70%` greedy-syllable ceiling) by fixing **1,022** tone errors over `beta_zero_greedy` (48 regressions, net +974) and cutting tone-only errors from `1,097` to `89`.
+- **Unconstrained (`constrain_to_trie=false`) trace audit:** With `cedict_union_train`, full-vocabulary Token-Level JitRL (`234.9s`) had **0/9,893 disagreements** with constrained greedy, **0 invalid outputs**, **0 off-trie detours**, and **0 out-of-candidate predictions**—confirming that soft $+\beta \widehat Q_t$ logit modulation alone drives the accuracy gain without hard vocabulary masking. With `train_only` (`9,882/9,893 = 99.89%` candidate coverage; 11 `dev` queries missing their gold reading in `train`), Qwen took **9 off-trie step-0 exits** (8 `陂` $\to$ `pi2`, 1 `浜` $\to$ `bang1`; 0 re-matches, 0 invalid outputs) where its logit margin exceeded $+5.71$, producing identical predictions to `cedict_union_train` because those readings were already in CC-CEDICT. On the **11 `dev` queries** whose gold reading is absent from `train`, both `train_only` and `cedict_union_train` scored **0/11** (vs. `8/11` for free 0-shot) because every character's eligible train bucket placed 100% weight on another observed reading (usually same syllable, different tone), overriding Qwen's unboosted gold preference at $\beta=6.0$.
+
+---
+
 ## Dev Results
 
 ### 1. Train Vector Cache Build Summary
@@ -223,6 +282,10 @@ Hyperparameters ($\tau$, $\beta$) are stored in versioned JSON configs under `co
 | Qwen + CC-CEDICT + MacBERT `target` (`k=5`, 5 ex) | 97.09% | 94.34% | 89.45% | 97.16% | 0.01% | 316.6 | 459.1s | `results/qwen3.5-9b_dev_cedict_macbert_target_k5` |
 | One-step JitRL (`macbert_target`, no dict, $\tau=0.02, \beta=6.0$) | 97.65% | 94.01% | 81.60% | 97.81% | 0.00% | 78.5 | 227.5s | `results/qwen3.5-9b_dev_jitrl_macbert_target_nodict` |
 | One-step JitRL (`macbert_target`, + CC-CEDICT, $\tau=0.02, \beta=6.0$) | 98.29% | 95.61% | 85.71% | 98.38% | 0.00% | 146.5 | 437.7s | `results/qwen3.5-9b_dev_jitrl_macbert_target` |
+| Token-Level JitRL constrained greedy (`macbert_target`, + CC-CEDICT, online KV, $\tau=0.02, \beta=6.0, \epsilon=0.05$) | 98.30% | 95.69% | 85.97% | 98.37% | 0.00% | 146.5 | 236.3s | `results/qwen3.5-9b_dev_token_jitrl_macbert_target_online` |
+| Token-Level JitRL unconstrained full-vocab (`macbert_target`, + CC-CEDICT, online KV, $\tau=0.02, \beta=6.0, \epsilon=0.05$) | 98.30% | 95.69% | 85.97% | 98.37% | 0.00% | 146.5 | 234.9s | `results/qwen3.5-9b_dev_token_jitrl_macbert_target_unconstrained` |
+| Token-Level JitRL unconstrained `train_only` (`macbert_target`, + CC-CEDICT, online KV, $\tau=0.02, \beta=6.0, \epsilon=0.05$) | 98.30% | 95.69% | 85.97% | 98.37% | 0.00% | 146.5 | 237.7s | `results/qwen3.5-9b_dev_token_jitrl_macbert_target_unconstrained_train_only` |
+| Token-Level JitRL `tone_only` ablation (`macbert_target`, + CC-CEDICT, $\tau=0.02, \beta=6.0, \epsilon=0.05$) | 92.80% | 86.95% | 74.13% | 93.16% | 0.00% | 146.5 | 446.5s | `results/qwen3.5-9b_dev_token_jitrl_tone_only` |
 | LoRA + base zero-shot prompt | 98.57% | 96.72% | 85.97% | 98.63% | 0.00% | 78.5 | 165.0s | `results/qwen3.5-9b_dev_lora_full_eos` |
 | LoRA + CC-CEDICT | 98.31% | 95.77% | 84.94% | 98.41% | 0.00% | 146.5 | 230.7s | `results/qwen3.5-9b_dev_lora_full_eos_cedict` |
 
@@ -244,6 +307,8 @@ Hyperparameters ($\tau$, $\beta$) are stored in versioned JSON configs under `co
    MacBERT `target` reaches **99.81%** overall `hit@20` (99.84% `hard`, 97.55% `non-majority`), confirming a top-20 shortlist captures almost all recoverable gold readings.
 6. **Candidate-constrained scoring and one-step JitRL (Method 4) match LoRA + CC-CEDICT with frozen weights.**
    Scoring `CC-CEDICT ∪ train` candidates with summed token log-probability including `<|im_end|>` ($\beta=0$) improves frozen Qwen + CC-CEDICT by **+2.68 pp** overall (`82.82%` vs `80.14%`), **+3.77 pp** on `hard` (`73.20%` vs `69.43%`), and **+3.86 pp** on `non-majority` (`63.06%` vs `59.20%`) with zero invalid outputs. Adding uniform train-frequency adjustment (`jitrl_uniform`, $\beta=4.0$) raises overall accuracy to **93.43%** (+10.61 pp over $\beta=0$, +1.28 pp over train-majority) but drops non-majority accuracy to `37.07%`. Replacing uniform weights with full-bucket MacBERT target-similarity weights (`jitrl_similarity`, pilot-selected $\tau=0.02, \beta=6.0$) jumps to **98.29%** overall (`9,724/9,893`), **95.61%** `hard`, **85.71%** `non-majority`, and **98.38%** `text-disjoint`—beating MacBERT top-5 RAG by **+1.20 pp** overall (+119 queries) at less than half the prompt length (146.5 vs 316.6 mean tokens) and matching LoRA + CC-CEDICT (`98.31%`, 2 queries apart) while outperforming it on `non-majority` (`85.71%` vs `84.94%`). Compared to the matched similarity memory-vote-alone control at $\tau=0.02$ (`98.28%` overall, `95.40%` hard, `85.20%` non-majority), JitRL and memory-vote-alone disagree on 61/9,893 queries, with JitRL winning 31 vs 30 overall (+5 net on `hard`, +4 net on `non-majority`, 18 vs 14). Dropping CC-CEDICT definitions from Qwen's prompt while keeping the same candidate set and $(\tau=0.02, \beta=6.0)$ reduces candidate-scored $\beta=0$ accuracy from `82.82%` to `79.96%` (`64.10%` hard, `52.51%` non-majority) and lowers JitRL from `98.29%` to **97.65%** (`94.01%` hard, `81.60%` non-majority, `97.81%` text-disjoint, 227.5s, 78.5 mean prompt tokens)—confirming that CC-CEDICT definitions meaningfully improve Qwen's base log-probabilities for JitRL (+0.64 pp overall, +1.60 pp hard, +4.12 pp non-majority), while no-dict JitRL still beats no-dict MacBERT top-5 RAG (`95.81%`) by +1.84 pp in roughly half the latency.
+7. **Token-Level JitRL (Method 5 · Stretch) matches Method 4 and LoRA + CC-CEDICT in 1.85× less latency—even without hard vocabulary masking.**
+   Online KV-cached Token-Level JitRL ($\tau=0.02, \beta=6.0, \epsilon=0.05$) achieves **98.30%** (`9,725/9,893`) overall, **95.69%** `hard`, **85.97%** `non-majority`, and **98.37%** `text-disjoint` with **0.00%** invalid outputs in **236.3s** (constrained) and **234.9s** (unconstrained full-vocabulary over all 248k tokens)—cutting latency by **1.85×** vs. Method 4 (`437.7s`) and matching `LoRA + CC-CEDICT` (`230.7s`, `98.31%`) while beating it by +1.03 pp on `non-majority`. Removing hard trie masking (`constrain_to_trie=false`) produces **0/9,893 disagreements** and **0 off-trie detours** on `cedict_union_train`, confirming soft $+\beta \widehat Q_t$ logit modulation carries the full gain. The `tone_only` ablation reaches **92.80%** (vs. the `93.90%` tone-correction ceiling), and $\epsilon=0.05$ shrinkage prevents sparse-prefix outlier blow-up under exact trie beam search (+12 queries over $\epsilon=0.0$ at $\tau=0.02, \beta=6.0$; `98.38%` dev-sweep peak at $B=5, \beta=15$).
 
 ---
 
@@ -254,6 +319,7 @@ Hyperparameters ($\tau$, $\beta$) are stored in versioned JSON configs under `co
 - [ ] Method 2 end-to-end `dev` controls with `macbert_mean.npz` and `bge_small_cls.npz` *(Stretch `Qwen/Qwen3-Embedding-0.6B` completed above)*
 - [x] Method 3 LoRA with end-of-turn supervision trained and evaluated on dev with both prompts
 - [x] Method 4 one-step JitRL + uniform & memory-vote-alone controls on `dev` *(evaluated with pilot-selected $\tau=0.02, \beta=6.0$; full `dev` sweep optional using cached `option_logits`)*
+- [x] Method 5 (Stretch) Token-Level JitRL evaluation, offline ablation ladder, tone-only check, and online KV-cached constrained/unconstrained runs on `dev`
 - [ ] Second model family + smaller Qwen comparison on `dev`
 
 ---
