@@ -1,0 +1,18 @@
+{
+  "out_dir": "results/qwen3.5-9b_dev_token_jitrl_tone_only",
+  "split": "dev",
+  "pilot_dir": "data",
+  "train_dir": "external/g2pM/data",
+  "cedict": "data/cedict.txt.gz",
+  "token_scores": "results/qwen3.5-9b_dev_0shot_cedict_token_candidates/predictions.jsonl",
+  "retriever_cache": "data/caches/macbert_target.npz",
+  "retriever_batch_size": 256,
+  "mode": "tone_only",
+  "weighting": "similarity",
+  "temperature": 0.02,
+  "beta": 6.0,
+  "q_backup": "max",
+  "epsilon": 0.05,
+  "beam_size": 1,
+  "log_top_neighbors": 5
+}

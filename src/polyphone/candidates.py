@@ -19,15 +19,23 @@ def prompt_ids(tokenizer, prompt):
     )
 
 
+def candidate_token_ids(tokenizer, reading):
+    """Return canonical answer token IDs for reading, ending with eos_token_id."""
+    if tokenizer.eos_token_id is None:
+        raise ValueError("The tokenizer must define an assistant end-of-turn token")
+    tokens = tokenizer.encode(reading, add_special_tokens=False)
+    if not tokens:
+        raise ValueError(f"Tokenizer produced zero tokens for reading {reading!r}")
+    return [*tokens, int(tokenizer.eos_token_id)]
+
+
 def answer_example(tokenizer, prefix, reading):
     """Append a canonical pinyin reading to the prompt token IDs in prefix.
 
     Return input_ids and aligned labels. Prompt labels are -100 (ignored by
     cross-entropy). Supervise the reading and one assistant end-of-turn token.
     """
-    if tokenizer.eos_token_id is None:
-        raise ValueError("The tokenizer must define an assistant end-of-turn token")
-    answer = [*tokenizer.encode(reading, add_special_tokens=False), tokenizer.eos_token_id]
+    answer = candidate_token_ids(tokenizer, reading)
     return {"input_ids": prefix + answer, "labels": [-100] * len(prefix) + answer}
 
 
@@ -87,11 +95,11 @@ def _sync_model_device(model):
 
 
 @torch.inference_mode()
-def score_candidate_batch(model, tokenizer, prompts, candidates_per_prompt, *, seq_batch_size=None):
-    """Score complete candidate readings by summed token log-probability (including EOS).
+def score_candidate_tokens_batch(model, tokenizer, prompts, candidates_per_prompt, *, seq_batch_size=None):
+    """Score complete candidate readings and return both summed and per-token log-probabilities.
 
     Uses the exact same chat-template boundary and answer_example labeling as LoRA.
-    Returns (option_logits_per_prompt, prompt_tokens, elapsed_seconds).
+    Returns (option_logits, option_token_ids, option_token_logprobs, prompt_tokens, elapsed_seconds).
     """
     if len(prompts) != len(candidates_per_prompt):
         raise ValueError("prompts and candidates_per_prompt must have equal length")
@@ -99,7 +107,7 @@ def score_candidate_batch(model, tokenizer, prompts, candidates_per_prompt, *, s
     if chunk_size < 1:
         raise ValueError("seq_batch_size must be positive")
     if not prompts:
-        return [], [], 0.0
+        return [], [], [], [], 0.0
 
     prefixes = [prompt_ids(tokenizer, prompt) for prompt in prompts]
     if any(len(prefix) < 1 for prefix in prefixes):
@@ -112,11 +120,15 @@ def score_candidate_batch(model, tokenizer, prompts, candidates_per_prompt, *, s
     flat_items = []
     for row_idx, (prefix, candidates) in enumerate(zip(prefixes, candidates_per_prompt, strict=True)):
         for reading in candidates:
-            flat_items.append((row_idx, reading, answer_example(tokenizer, prefix, reading)))
+            ex = answer_example(tokenizer, prefix, reading)
+            ans_ids = [int(tok_id) for tok_id in ex["input_ids"][len(prefix):]]
+            flat_items.append((row_idx, reading, ex, ans_ids))
 
     option_logits = [{} for _ in prompts]
+    option_token_ids = [{} for _ in prompts]
+    option_token_logprobs = [{} for _ in prompts]
     if not flat_items:
-        return option_logits, prompt_tokens, 0.0
+        return option_logits, option_token_ids, option_token_logprobs, prompt_tokens, 0.0
 
     elapsed = 0.0
     for start in range(0, len(flat_items), chunk_size):
@@ -146,7 +158,33 @@ def score_candidate_batch(model, tokenizer, prompts, candidates_per_prompt, *, s
         _sync_model_device(model)
         elapsed += time.perf_counter() - t0
 
-        for (row_idx, reading, _), value in zip(chunk, seq_logp.tolist(), strict=True):
+        token_logp_list = token_logp.tolist()
+        counts_list = counts.tolist()
+        offset = 0
+        for (row_idx, reading, _, ans_ids), value, count in zip(
+            chunk, seq_logp.tolist(), counts_list, strict=True
+        ):
+            step_logps = [float(val) for val in token_logp_list[offset:offset + count]]
+            offset += count
             option_logits[row_idx][reading] = float(value)
+            option_token_ids[row_idx][reading] = ans_ids
+            option_token_logprobs[row_idx][reading] = step_logps
 
+    return option_logits, option_token_ids, option_token_logprobs, prompt_tokens, elapsed
+
+
+@torch.inference_mode()
+def score_candidate_batch(model, tokenizer, prompts, candidates_per_prompt, *, seq_batch_size=None):
+    """Score complete candidate readings by summed token log-probability (including EOS).
+
+    Uses the exact same chat-template boundary and answer_example labeling as LoRA.
+    Returns (option_logits_per_prompt, prompt_tokens, elapsed_seconds).
+    """
+    option_logits, _, _, prompt_tokens, elapsed = score_candidate_tokens_batch(
+        model,
+        tokenizer,
+        prompts,
+        candidates_per_prompt,
+        seq_batch_size=seq_batch_size,
+    )
     return option_logits, prompt_tokens, elapsed

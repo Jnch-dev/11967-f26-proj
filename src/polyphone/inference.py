@@ -5,7 +5,7 @@ from pathlib import Path
 import torch
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer, GenerationConfig
 
-from polyphone.candidates import score_candidate_batch
+from polyphone.candidates import score_candidate_batch, score_candidate_tokens_batch
 
 class ChatModel:
     max_new_tokens = 16
@@ -83,6 +83,16 @@ class ChatModel:
     def score_candidates_batch(self, prompts, candidates_per_prompt, seq_batch_size=None):
         """Score each prompt's candidate readings by summed token log-probability (including EOS)."""
         return score_candidate_batch(
+            self.model,
+            self.tokenizer,
+            prompts,
+            candidates_per_prompt,
+            seq_batch_size=seq_batch_size,
+        )
+
+    def score_candidate_tokens_batch(self, prompts, candidates_per_prompt, seq_batch_size=None):
+        """Score each prompt's candidates and return summed + per-token log-probabilities."""
+        return score_candidate_tokens_batch(
             self.model,
             self.tokenizer,
             prompts,

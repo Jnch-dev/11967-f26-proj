@@ -223,17 +223,42 @@ def main(argv=None):
                 ))
             if args.candidate_scoring:
                 batch_candidates = [candidates_for_char(char, dictionary, counts) for _, _, char, _ in batch]
-                option_logits_batch, prompt_tokens, elapsed = model.score_candidates_batch(
-                    prompts, batch_candidates, seq_batch_size=args.batch_size
-                )
+                if hasattr(model, "score_candidate_tokens_batch"):
+                    (
+                        option_logits_batch,
+                        option_token_ids_batch,
+                        option_token_logprobs_batch,
+                        prompt_tokens,
+                        elapsed,
+                    ) = model.score_candidate_tokens_batch(
+                        prompts, batch_candidates, seq_batch_size=args.batch_size
+                    )
+                else:
+                    option_logits_batch, prompt_tokens, elapsed = model.score_candidates_batch(
+                        prompts, batch_candidates, seq_batch_size=args.batch_size
+                    )
+                    option_token_ids_batch = [None] * len(batch)
+                    option_token_logprobs_batch = [None] * len(batch)
                 raws = [None] * len(batch)
                 stops = [None] * len(batch)
             else:
                 batch_candidates = [None] * len(batch)
                 option_logits_batch = [None] * len(batch)
+                option_token_ids_batch = [None] * len(batch)
+                option_token_logprobs_batch = [None] * len(batch)
                 raws, prompt_tokens, elapsed, stops = model.generate_batch_with_stops(prompts)
             inference_seconds += elapsed
-            for offset, (row, raw, n_tokens, examples, example_scores, row_candidates, opt_logits) in enumerate(
+            for offset, (
+                row,
+                raw,
+                n_tokens,
+                examples,
+                example_scores,
+                row_candidates,
+                opt_logits,
+                opt_tok_ids,
+                opt_tok_logps,
+            ) in enumerate(
                 zip(
                     batch,
                     raws,
@@ -242,6 +267,8 @@ def main(argv=None):
                     batch_scores,
                     batch_candidates,
                     option_logits_batch,
+                    option_token_ids_batch,
+                    option_token_logprobs_batch,
                     strict=True,
                 )
             ):
@@ -263,6 +290,9 @@ def main(argv=None):
                     record["candidates"] = row_candidates
                     record["option_probabilities"] = softmax_scores(opt_logits)
                     record["gold_in_candidates"] = gold in row_candidates
+                    if opt_tok_ids is not None:
+                        record["option_token_ids"] = opt_tok_ids
+                        record["option_token_logprobs"] = opt_tok_logps
                 if args.cedict:
                     record["dictionary_readings"] = sorted(dictionary.get(char, {}))
                 if args.random_examples or args.semantic_examples:
@@ -294,6 +324,7 @@ def main(argv=None):
         summary.update(
             candidate_inventory="cedict_union_train",
             candidate_include_eos=True,
+            candidate_token_logprobs=any("option_token_logprobs" in r for r in records),
             candidate_coverage=candidate_coverage(records),
         )
     if args.adapter:
