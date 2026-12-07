@@ -326,4 +326,54 @@ Apply similarity-weighted memory adjustment at **each decoding step** over a can
 
 ## Final `test` Split Comparison (`n = 10,254`)
 
-*To be populated after all Core configurations are frozen on `dev`.*
+All frozen configurations below use pinned `Qwen/Qwen3.5-9B` (`c202236235762e1c871ad0ccb60c8ee5ba337b9a`) and the best dev-selected hyperparameters per experiment group (`n = 10,254` total: `2,514` hard, `814` non-majority, `9,499` text-disjoint; identical raw sentences excluded from retrieval). `CC-CEDICT ∪ train` covers **10,254/10,254 (100.00%)** of `test` gold labels (mean 2.15 candidates/query, median 2, max 5, 216 single-candidate rows; candidate-scored $\beta=0$ tone-correction ceiling: **93.47%** overall, `1,155` tone-only errors).
+
+### 1. Standalone Exact-Character Bucket Retrieval on `test` (`n = 10,254`)
+
+| Encoder + Pooling | Overall hit@1 | Overall hit@5 | Overall hit@20 | Overall MRR | Hard hit@1 | Non-maj hit@1 | Non-maj hit@5 | Non-maj hit@20 | Text-disjoint hit@1 | Query Enc + Rank |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **MacBERT (`target`)** | **98.19%** (10,068) | **99.54%** (10,207) | **99.88%** (10,242) | **0.9880** | **94.75%** | **86.49%** (704/814) | **95.21%** (775/814) | **98.53%** (802/814) | **98.22%** | 2.47s + 0.59s |
+| Qwen3-Embedding-0.6B (`last`, marked, no instr) | 96.45% (9,890) | 99.28% (10,180) | 99.85% (10,239) | 0.9776 | 89.58% | 77.52% (631/814) | 92.51% (753/814) | 98.28% (800/814) | 96.47% | 6.03s + 0.51s |
+| MacBERT (`mean`) | 96.33% (9,878) | 99.23% (10,175) | 99.79% (10,232) | 0.9762 | 88.74% | 74.08% (603/814) | 91.40% (744/814) | 97.30% (792/814) | 96.34% | 2.31s + 0.50s |
+| BGE-small (`cls`) | 96.30% (9,875) | 99.35% (10,187) | 99.82% (10,236) | 0.9765 | 88.90% | 75.18% (612/814) | 92.63% (754/814) | 98.03% (798/814) | 96.28% | 1.03s + 0.49s |
+
+### 2. End-to-End `Qwen/Qwen3.5-9B` Comparison on `test` (`n = 10,254`)
+
+| Method | Overall | Hard (n=2,514) | Non-majority (n=814) | Text-disjoint (n=9,499) | Invalid | Mean Prompt Tokens | Inference Time | Output Directory |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Train-majority baseline | 92.06% (9,440) | 71.64% | 0.00% | 92.09% | 0.00% | — | — | — |
+| Memory vote alone (`uniform`, eligible bucket, no LLM) | 92.07% (9,441) | 71.68% | 0.12% | 92.10% | 0.00% | — | 0.2s | `results/qwen3.5-9b_test_memory_only_uniform` |
+| MacBERT `target` 1-NN *(no LLM)* | 98.19% (10,068) | 94.75% | 86.49% | 98.22% | 0.00% | — | 3.1s *(enc+rank)* | `data/caches/macbert_target.npz` |
+| Memory vote alone (`macbert_target`, $\tau=0.02$, no LLM) | 98.47% (10,097) | 95.47% | 87.10% | 98.52% | 0.00% | — | 3.0s *(enc+rank+vote)* | `results/qwen3.5-9b_test_memory_only_macbert_target` |
+| Qwen 0-shot | 60.44% (6,198) | 48.33% | 39.07% | 60.48% | 7.66% | — | — | `results/qwen3.5-9b_test_0shot` |
+| Qwen 0-shot *(candidate-scored, no dict, $\beta=0$)* | 79.47% (8,149) | 62.37% | 48.53% | 79.49% | 0.00% | 78.6 | 218.7s | `results/qwen3.5-9b_test_0shot_candidates` |
+| Qwen 3-shot (train) | 71.94% (7,377) | 58.43% | 41.65% | 72.25% | 0.01% | 149.6 | 241.3s | `results/qwen3.5-9b_test_3shot` |
+| Qwen 0-shot + CC-CEDICT | 79.72% (8,175) | 68.26% | 56.14% | 80.16% | 0.10% | — | — | `results/qwen3.5-9b_test_0shot_cedict` |
+| Qwen 0-shot + CC-CEDICT *(candidate-scored, $\beta=0$)* | 82.20% (8,429) | 72.12% | 58.72% | 82.65% | 0.00% | 146.6 | 408.8s | `results/qwen3.5-9b_test_0shot_cedict_candidates` |
+| Qwen 0-shot + CC-CEDICT *(constrained trie greedy, $\beta=0$)* | 82.51% (8,461) | 71.96% | 59.46% | 82.98% | 0.00% | 146.6 | 409.2s *(Stage-1)* | `results/qwen3.5-9b_test_token_jitrl_beta_zero_greedy` |
+| Qwen 3-shot + CC-CEDICT | 80.14% (8,218) | 68.30% | 54.67% | 80.42% | 0.03% | 217.6 | 357.8s | `results/qwen3.5-9b_test_3shot_cedict` |
+| Qwen + random per-reading (`k=5`, no dict) | 87.90% (9,013) | 84.92% | 82.56% | 87.90% | 0.24% | 328.8 | 559.5s | `results/qwen3.5-9b_test_rand_per_reading` |
+| Qwen + CC-CEDICT + random per-reading (`k=5`) | 92.05% (9,439) | 89.10% | 86.73% | 92.04% | 0.04% | 387.9 | 644.0s | `results/qwen3.5-9b_test_cedict_rand_per_reading` |
+| Token-Level JitRL `tone_only` ($\tau=0.02, \beta=4.0, \epsilon=0$) | 92.52% (9,487) | 85.88% | 70.88% | 92.93% | 0.00% | 146.6 | 412.0s *(offline)* | `results/qwen3.5-9b_test_token_jitrl_tone_only` |
+| Token-Level JitRL `uniform` ($\beta=6.0, \epsilon=0$) | 93.22% (9,559) | 76.77% | 27.89% | 93.33% | 0.00% | 146.6 | 409.2s *(offline)* | `results/qwen3.5-9b_test_token_jitrl_uniform` |
+| One-step JitRL (`uniform`, + CC-CEDICT, $\beta=4.0$) | 93.34% (9,571) | 77.37% | 35.38% | 93.43% | 0.00% | 146.6 | 408.9s | `results/qwen3.5-9b_test_jitrl_uniform` |
+| Qwen + MacBERT `target` (`k=5`, no dict) | 95.77% (9,820) | 92.80% | 84.52% | 95.87% | 0.05% | 257.4 | 413.8s | `results/qwen3.5-9b_test_macbert_target_k5` |
+| Qwen + CC-CEDICT + Qwen3-Embedding-0.6B (`last`, marked, no instr, `k=5`) | 95.91% (9,835) | 92.60% | 87.35% | 95.94% | 0.02% | 308.8 | 448.6s | `results/qwen3.5-9b_test_cedict_qwen3_emb_last_marked_k5` |
+| Qwen + CC-CEDICT + MacBERT `target` (`k=5`) | 96.99% (9,945) | 94.27% | **88.45%** | 97.05% | 0.00% | 316.4 | 495.2s | `results/qwen3.5-9b_test_cedict_macbert_target_k5` |
+| One-step JitRL (`macbert_target`, no dict, $\tau=0.02, \beta=6.0$) | 97.86% (10,035) | 94.03% | 83.17% | 97.91% | 0.00% | 78.6 | 221.6s | `results/qwen3.5-9b_test_jitrl_macbert_target_nodict` |
+| One-step JitRL (`macbert_target`, + CC-CEDICT, $\tau=0.02, \beta=6.0$, pilot-selected) | 98.36% (10,086) | 95.47% | 86.12% | 98.38% | 0.00% | 146.6 | 411.7s | `results/qwen3.5-9b_test_jitrl_macbert_target` |
+| One-step JitRL (`macbert_target`, + CC-CEDICT, $\tau=0.02, \beta=10.0$, matched to M5) | 98.49% (10,099) | 95.66% | 86.98% | 98.52% | 0.00% | 146.6 | 411.7s | `results/qwen3.5-9b_test_jitrl_macbert_target_beta10` |
+| One-step JitRL (`macbert_target`, + CC-CEDICT, $\tau=0.02, \beta=10.0/1.1$, matched to M5 $\epsilon=0.1$) | 98.50% (10,100) | 95.70% | 87.10% | 98.53% | 0.00% | 146.6 | 411.8s | `results/qwen3.5-9b_test_jitrl_macbert_target_beta10_eps01` |
+| Token-Level JitRL constrained beam $B=5$ (`max`, $\tau=0.02, \beta=15.0, \epsilon=0.05$) | 98.47% (10,097) | 95.39% | 86.86% | 98.52% | 0.00% | 146.6 | 412.0s *(offline)* | `results/qwen3.5-9b_test_token_jitrl_beam_max` |
+| Token-Level JitRL constrained greedy (`max`, online KV, $\tau=0.02, \beta=10.0, \epsilon=0.1$) | 98.49% (10,099) | 95.62% | 86.98% | 98.53% | 0.00% | 146.6 | 225.2s | `results/qwen3.5-9b_test_token_jitrl_macbert_target_online` |
+| Token-Level JitRL unconstrained full-vocab (`cedict_union_train`, online KV, $\tau=0.02, \beta=10.0, \epsilon=0.1$) | 98.49% (10,099) | 95.62% | 86.98% | 98.53% | 0.00% | 146.6 | 223.7s | `results/qwen3.5-9b_test_token_jitrl_macbert_target_unconstrained` |
+| Token-Level JitRL unconstrained `train_only` (online KV, $\tau=0.02, \beta=10.0, \epsilon=0.1$) | 98.49% (10,099) | 95.62% | 86.98% | 98.53% | 0.00% | 146.6 | 223.7s | `results/qwen3.5-9b_test_token_jitrl_macbert_target_unconstrained_train_only` |
+| **LoRA + base zero-shot prompt** | **98.54% (10,104)** | **95.78%** | 85.63% | **98.59%** | **0.00%** | **78.6** | **129.7s** | `results/qwen3.5-9b_test_lora_full_eos` |
+| LoRA + CC-CEDICT | 98.31% (10,081) | 95.07% | 84.52% | 98.38% | 0.00% | 146.6 | 231.2s | `results/qwen3.5-9b_test_lora_full_eos_cedict` |
+
+### Key `test` Takeaways
+
+1. **Every `dev` ranking generalizes cleanly to `test`.** `LoRA + base zero-shot prompt` remains the top method overall (**98.54%**, `10,104/10,254`, `95.78%` hard, `98.59%` text-disjoint, `129.7s`), while `Qwen + CC-CEDICT + MacBERT target (k=5)` remains highest on `non-majority` (**88.45%**, `720/814`).
+2. **Frozen-weight JitRL beats `LoRA + CC-CEDICT` on `test`, and Methods 4 & 5 tie in accuracy at matched $\beta$.** Both Method 4 One-Step JitRL (`98.36%` at pilot $\beta=6.0$; **98.49%** at $\beta=10.0$; **98.50%**, `10,100/10,254`, `87.10%` non-majority at $\beta=10.0/1.1$ matching Method 5's $\epsilon=0.1$ root scale) and Method 5 Token-Level JitRL (**98.49%**, `10,099/10,254`, `95.62%` hard, `86.98%` non-majority at $\tau=0.02, \beta=10.0, \epsilon=0.1$) outperform `LoRA + CC-CEDICT` (`98.31%`, `84.52%` non-majority) with zero fine-tuning and come within **4–5 queries** of `LoRA + base` (`98.54%`) while beating `LoRA + base` by **+1.35 to +1.47 pp** on `non-majority`. At matched $\beta$, Method 4 and Method 5 deliver virtually identical accuracy (1 query apart), while Method 5's single-prefill KV-cached decoding cuts latency by **1.84×** (`223.7s` vs. `411.8s`, faster than `LoRA + CC-CEDICT`'s `231.2s`) and generalizes without candidate masking.
+3. **Unconstrained full-vocabulary Token-Level JitRL matches constrained decoding bit-for-bit on `test`.** At the dev-selected $\tau=0.02, \beta=10.0, \epsilon=0.1$, constrained, unconstrained `cedict_union_train`, and unconstrained `train_only` all achieve **98.49%** (`10,099/10,254`) with **0 invalid outputs** and **0 off-trie step-0 exits** (including on `train_only`, where 5 `test` queries have gold readings absent from `train`, 0/5 recovered).
+4. **Target-token retrieval advantage holds on `test`.** Standalone `MacBERT (target)` beats `Qwen3-Embedding-0.6B` by **+1.74 pp** overall `hit@1` (**98.19%** vs. `96.45%`) and **+8.97 pp** `non-majority` `hit@1` (**86.49%** vs. `77.52%`), translating to a **+1.08 pp** end-to-end RAG gain (`96.99%` vs. `95.91%`).
