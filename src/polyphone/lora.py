@@ -14,8 +14,9 @@ from peft import LoraConfig, get_peft_model
 from transformers import AutoModelForCausalLM, AutoTokenizer, GenerationConfig, Trainer, TrainingArguments, set_seed
 
 from polyphone.candidates import answer_example, pad_answers, prompt_ids
+from polyphone.cedict import load_cedict
 from polyphone.cpp_data import held_out_indices, load
-from polyphone.examples import PROMPT, QUERY, mark_sentence
+from polyphone.examples import PROMPT, QUERY, mark_sentence, optional_rag_context
 from polyphone.scoring import strict_reading
 
 MODEL = "Qwen/Qwen3.5-9B"
@@ -28,6 +29,7 @@ class LoraConfigFile(BaseModel):
     out_dir: Path
     train_dir: Path = Path("external/g2pM/data")
     pilot_dir: Path = Path("data")
+    cedict: Path | None = None
     train_split: Literal["train", "pilot"] = "train"
     validation_split: Literal["dev", "pilot_val"] = "dev"
     run_name: str | None = None
@@ -123,15 +125,17 @@ class AnswerTrainer(Trainer):
         super().log(logs, start_time)
 
 
-def encode_rows(rows, tokenizer):
+def encode_rows(rows, tokenizer, dictionary=None):
     """Convert CPP (sentence, position, character, gold reading) rows to training examples.
 
-    Use the base zero-shot instruction and the marked sentence as the user message.
+    Use the base zero-shot instruction (plus optional CC-CEDICT <RAG> context when
+    dictionary is provided) and the marked sentence as the user message.
     Return one unpadded input_ids/labels record per row with its gold pinyin answer.
     """
     examples = []
     for sentence, position, char, label in rows:
-        prompt = PROMPT + QUERY.format(
+        rag_context = optional_rag_context(char, dictionary.get(char)) if dictionary is not None else ""
+        prompt = PROMPT + rag_context + QUERY.format(
             marked_sentence=mark_sentence(sentence, position, char)
         )
         reading = strict_reading(label)
@@ -156,12 +160,13 @@ def train_lora(args: LoraConfigFile):
     if not train or not dev:
         raise ValueError("training and validation splits must both contain examples")
 
+    dictionary = load_cedict(args.cedict) if args.cedict else None
     tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
     # Keep stored rows in split order. Trainer’s DataLoader shuffles training indices each epoch.
-    train_data = encode_rows(train, tokenizer)
-    eval_data = encode_rows(dev, tokenizer)
+    train_data = encode_rows(train, tokenizer, dictionary=dictionary)
+    eval_data = encode_rows(dev, tokenizer, dictionary=dictionary)
     base = AutoModelForCausalLM.from_pretrained(MODEL, revision=REVISION, dtype="auto")
     base.config.use_cache = False
     adapter = LoraConfig(task_type="CAUSAL_LM", r=args.lora_rank, lora_alpha=args.lora_alpha,
@@ -191,7 +196,9 @@ def train_lora(args: LoraConfigFile):
                   lr_scheduler_type=args.lr_scheduler_type,
                   model=MODEL, revision=REVISION, train_split=args.train_split,
                   train_rows=len(train), dev_rows=len(dev), excluded_dev_rows=initial_dev_size - len(dev),
-                  prompt_template=PROMPT + QUERY, answer_eos_token_id=tokenizer.eos_token_id, seed=args.seed,
+                  cedict=str(args.cedict) if args.cedict else None,
+                  prompt_template=(PROMPT + "{rag_context}" + QUERY) if args.cedict else (PROMPT + QUERY),
+                  answer_eos_token_id=tokenizer.eos_token_id, seed=args.seed,
                   trainable_parameters=trainable, total_parameters=total, target_modules=args.target_modules,
                   rank=adapter.r, alpha=adapter.lora_alpha, dropout=adapter.lora_dropout,
                   train_input_tokens_per_epoch=sum(len(ex["input_ids"]) for ex in train_data),

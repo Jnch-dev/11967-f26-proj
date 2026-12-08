@@ -32,6 +32,31 @@ class LoraTests(unittest.TestCase):
         tokenizer.encode.assert_called_once_with("xing2", add_special_tokens=False)
         self.assertEqual(examples[0]["labels"], [-100, -100, 3, 4, 0])
 
+    def test_lora_uses_cedict_rag_user_message_when_dictionary_provided(self):
+        from unittest.mock import Mock
+        from polyphone.lora import encode_rows
+
+        tokenizer = Mock(eos_token_id=0)
+        tokenizer.apply_chat_template.return_value = [1, 2]
+        tokenizer.encode.return_value = [3, 4]
+        dictionary = {"行": {"hang2": ["row"], "xing2": ["to walk"]}}
+        examples = encode_rows([("银行运行", 3, "行", "xing2")], tokenizer, dictionary=dictionary)
+        expected = (
+            "请根据句意写出【】中单字的普通话拼音。只输出一个拼音音节，"
+            "声调用数字1到5表示，轻声用5，ü写作u:。\n"
+            "<RAG>\n"
+            "词典参考（行）：\n"
+            "hang2 — row\n"
+            "xing2 — to walk\n"
+            "</RAG>\n"
+            "句子：银行运【行】\n答案："
+        )
+        tokenizer.apply_chat_template.assert_called_once_with(
+            [{"role": "user", "content": expected}], enable_thinking=False,
+            add_generation_prompt=True, tokenize=True, return_dict=False,
+        )
+        self.assertEqual(examples[0]["labels"], [-100, -100, 3, 4, 0])
+
     def test_masks_prompt_and_right_padding(self):
         examples = [answer_example(Tokenizer(), [1, 2], "xing2"),
                     answer_example(Tokenizer(), [1], "hang2")]

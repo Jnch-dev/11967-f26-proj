@@ -147,6 +147,37 @@ The two dev evaluations used these commands:
   --out-dir results/qwen3.5-9b_dev_lora_full_eos_cedict
 ```
 
+### Prompt-alignment control: LoRA trained on `0-shot + CC-CEDICT`
+
+To test whether the accuracy drop from `LoRA (base-trained) + base` (`98.57%` dev, `98.54%` test) to `LoRA (base-trained) + CC-CEDICT` (`98.31%` dev and test) reflected prompt overfitting rather than dictionary interference, we trained a second adapter (`configs/lora-full-cedict.json`) with the exact same hyperparameters (`r=16`, `alpha=32`, `lr=1e-3`, `kl=0.05`, 1 epoch, `seed=42`) on the `0-shot + CC-CEDICT` `<RAG>` prompt. One epoch over 79,117 rows (`11,857,147` input tokens) completed in 142.0 minutes (`checkpoint-1237`) with validation cross-entropy **0.01492** (nearly half the base-trained adapter's `0.02654`). [Training summary](outputs/lora-full-eos-cedict/summary.json)
+
+```bash
+.venv/bin/python script/train_lora.py --config configs/lora-full-cedict.json
+
+# Dev & test 2x2 prompt-alignment evaluations
+.venv/bin/python scripts/run_eval.py --split dev --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a \
+  --adapter outputs/lora-full-eos-cedict/best_adapter --batch-size 32 \
+  --out-dir results/qwen3.5-9b_dev_lora_cedict_eos_base
+.venv/bin/python scripts/run_eval.py --split dev --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a \
+  --adapter outputs/lora-full-eos-cedict/best_adapter --cedict data/cedict.txt.gz --batch-size 32 \
+  --out-dir results/qwen3.5-9b_dev_lora_cedict_eos_cedict
+.venv/bin/python scripts/run_eval.py --split test --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a \
+  --adapter outputs/lora-full-eos-cedict/best_adapter --batch-size 32 \
+  --out-dir results/qwen3.5-9b_test_lora_cedict_eos_base
+.venv/bin/python scripts/run_eval.py --split test --revision c202236235762e1c871ad0ccb60c8ee5ba337b9a \
+  --adapter outputs/lora-full-eos-cedict/best_adapter --cedict data/cedict.txt.gz --batch-size 32 \
+  --out-dir results/qwen3.5-9b_test_lora_cedict_eos_cedict
+```
+
+| Train Prompt | Eval Prompt | Dev Overall / Hard / Non-maj (Invalid) | Test Overall / Hard / Non-maj (Invalid) |
+|---|---|---|---|
+| Base zero-shot (`lora-full-eos`) | **Base zero-shot** *(matched)* | **98.57%** / 96.72% / 85.97% (0.00%) | **98.54%** / 95.78% / 85.63% (0.00%) |
+| Base zero-shot (`lora-full-eos`) | CC-CEDICT *(mismatched)* | 98.31% / 95.77% / 84.94% (0.00%) | 98.31% / 95.07% / 84.52% (0.00%) |
+| CC-CEDICT (`lora-full-eos-cedict`) | **CC-CEDICT** *(matched)* | **98.78%** / **96.88%** / **89.96%** (0.00%) | **98.71%** / **96.42%** / **90.29%** (0.00%) |
+| CC-CEDICT (`lora-full-eos-cedict`) | Base zero-shot *(mismatched)* | 16.32% / 14.36% / 14.03% (**68.89%**) | 16.30% / 13.40% / 12.78% (**69.32%**) |
+
+**Diagnosis:** The 2×2 matrix strongly confirms prompt overfitting. When trained *with* CC-CEDICT, LoRA achieves the best accuracy of any method on every slice—**98.78%** dev (`89.96%` non-majority, +3.99 pp over base-LoRA) and **98.71%** test (`90.29%` non-majority, +4.66 pp over base-LoRA and +1.84 pp over MacBERT top-5 RAG)—with zero invalid outputs. Conversely, removing the `<RAG>` block at test time causes a catastrophic collapse to **16.32%** dev / **16.30%** test (`68.89%` / `69.32%` invalid): every row still terminates cleanly at `<|im_end|>`, but **96.4%** of invalid dev outputs (`6,568/6,815`; **96.2%** / `6,836/7,108` on test) are bare toneless syllables (e.g., `le`, `shi`, `ji`), and **74.9%** (`5,105` dev; **74.6%** / `5,302` test) match the exact gold syllable. Thus, the CC-CEDICT-trained LoRA learned to rely on the `<RAG>` candidate list for tone-digit selection and skips the tone digit before `<|im_end|>` when `<RAG>` is omitted.
+
 ---
 
 ## Method 4 · Candidate-Constrained Scoring & One-Step JitRL
@@ -286,8 +317,10 @@ Apply similarity-weighted memory adjustment at **each decoding step** over a can
 | Token-Level JitRL unconstrained full-vocab (`macbert_target`, + CC-CEDICT, online KV, $\tau=0.02, \beta=6.0, \epsilon=0.05$) | 98.30% | 95.69% | 85.97% | 98.37% | 0.00% | 146.5 | 234.9s | `results/qwen3.5-9b_dev_token_jitrl_macbert_target_unconstrained` |
 | Token-Level JitRL unconstrained `train_only` (`macbert_target`, + CC-CEDICT, online KV, $\tau=0.02, \beta=6.0, \epsilon=0.05$) | 98.30% | 95.69% | 85.97% | 98.37% | 0.00% | 146.5 | 237.7s | `results/qwen3.5-9b_dev_token_jitrl_macbert_target_unconstrained_train_only` |
 | Token-Level JitRL `tone_only` ablation (`macbert_target`, + CC-CEDICT, $\tau=0.02, \beta=6.0, \epsilon=0.05$) | 92.80% | 86.95% | 74.13% | 93.16% | 0.00% | 146.5 | 446.5s | `results/qwen3.5-9b_dev_token_jitrl_tone_only` |
-| LoRA + base zero-shot prompt | 98.57% | 96.72% | 85.97% | 98.63% | 0.00% | 78.5 | 165.0s | `results/qwen3.5-9b_dev_lora_full_eos` |
-| LoRA + CC-CEDICT | 98.31% | 95.77% | 84.94% | 98.41% | 0.00% | 146.5 | 230.7s | `results/qwen3.5-9b_dev_lora_full_eos_cedict` |
+| LoRA (base-trained) + base zero-shot prompt | 98.57% | 96.72% | 85.97% | 98.63% | 0.00% | 78.5 | 165.0s | `results/qwen3.5-9b_dev_lora_full_eos` |
+| LoRA (base-trained) + CC-CEDICT | 98.31% | 95.77% | 84.94% | 98.41% | 0.00% | 146.5 | 230.7s | `results/qwen3.5-9b_dev_lora_full_eos_cedict` |
+| LoRA (CC-CEDICT-trained) + base zero-shot prompt *(mismatched)* | 16.32% | 14.36% | 14.03% | 15.98% | 68.89% | 78.5 | 136.9s | `results/qwen3.5-9b_dev_lora_cedict_eos_base` |
+| **LoRA (CC-CEDICT-trained) + CC-CEDICT** | **98.78%** | **96.88%** | **89.96%** | **98.78%** | **0.00%** | **146.5** | **248.5s** | `results/qwen3.5-9b_dev_lora_cedict_eos_cedict` |
 
 ---
 
@@ -368,12 +401,14 @@ All frozen configurations below use pinned `Qwen/Qwen3.5-9B` (`c202236235762e1c8
 | Token-Level JitRL constrained greedy (`max`, online KV, $\tau=0.02, \beta=10.0, \epsilon=0.1$) | 98.49% (10,099) | 95.62% | 86.98% | 98.53% | 0.00% | 146.6 | 225.2s | `results/qwen3.5-9b_test_token_jitrl_macbert_target_online` |
 | Token-Level JitRL unconstrained full-vocab (`cedict_union_train`, online KV, $\tau=0.02, \beta=10.0, \epsilon=0.1$) | 98.49% (10,099) | 95.62% | 86.98% | 98.53% | 0.00% | 146.6 | 223.7s | `results/qwen3.5-9b_test_token_jitrl_macbert_target_unconstrained` |
 | Token-Level JitRL unconstrained `train_only` (online KV, $\tau=0.02, \beta=10.0, \epsilon=0.1$) | 98.49% (10,099) | 95.62% | 86.98% | 98.53% | 0.00% | 146.6 | 223.7s | `results/qwen3.5-9b_test_token_jitrl_macbert_target_unconstrained_train_only` |
-| **LoRA + base zero-shot prompt** | **98.54% (10,104)** | **95.78%** | 85.63% | **98.59%** | **0.00%** | **78.6** | **129.7s** | `results/qwen3.5-9b_test_lora_full_eos` |
-| LoRA + CC-CEDICT | 98.31% (10,081) | 95.07% | 84.52% | 98.38% | 0.00% | 146.6 | 231.2s | `results/qwen3.5-9b_test_lora_full_eos_cedict` |
+| LoRA (base-trained) + base zero-shot prompt | 98.54% (10,104) | 95.78% | 85.63% | 98.59% | 0.00% | 78.6 | 129.7s | `results/qwen3.5-9b_test_lora_full_eos` |
+| LoRA (base-trained) + CC-CEDICT | 98.31% (10,081) | 95.07% | 84.52% | 98.38% | 0.00% | 146.6 | 231.2s | `results/qwen3.5-9b_test_lora_full_eos_cedict` |
+| LoRA (CC-CEDICT-trained) + base zero-shot prompt *(mismatched)* | 16.30% (1,671) | 13.40% | 12.78% | 16.39% | 69.32% | 78.6 | 139.4s | `results/qwen3.5-9b_test_lora_cedict_eos_base` |
+| **LoRA (CC-CEDICT-trained) + CC-CEDICT** | **98.71% (10,122)** | **96.42%** | **90.29%** | **98.75%** | **0.00%** | **146.6** | **253.6s** | `results/qwen3.5-9b_test_lora_cedict_eos_cedict` |
 
 ### Key `test` Takeaways
 
-1. **Every `dev` ranking generalizes cleanly to `test`.** `LoRA + base zero-shot prompt` remains the top method overall (**98.54%**, `10,104/10,254`, `95.78%` hard, `98.59%` text-disjoint, `129.7s`), while `Qwen + CC-CEDICT + MacBERT target (k=5)` remains highest on `non-majority` (**88.45%**, `720/814`).
+1. **Prompt-matched `LoRA (CC-CEDICT-trained) + CC-CEDICT` achieves the highest `test` accuracy on every slice, and confirms severe LoRA prompt overfitting.** Training LoRA with the CC-CEDICT `<RAG>` prompt raises `test` accuracy to **98.71%** (`10,122/10,254`, `96.42%` hard, **90.29%** non-majority, `98.75%` text-disjoint, `253.6s`)—beating `LoRA (base-trained) + base` (`98.54%`, `85.63%` non-majority) by +4.66 pp on `non-majority` and overtaking `Qwen + CC-CEDICT + MacBERT target (k=5)` (`88.45%`) as the top `non-majority` method. Evaluating the same adapter without `<RAG>` collapses to **16.30%** (`69.32%` invalid; 96.2% bare toneless syllables), confirming that the earlier `98.54% → 98.31%` dip for base-trained LoRA + CC-CEDICT was prompt mismatch rather than dictionary noise.
 2. **Frozen-weight JitRL beats `LoRA + CC-CEDICT` on `test`, and Methods 4 & 5 tie in accuracy at matched $\beta$.** Both Method 4 One-Step JitRL (`98.36%` at pilot $\beta=6.0$; **98.49%** at $\beta=10.0$; **98.50%**, `10,100/10,254`, `87.10%` non-majority at $\beta=10.0/1.1$ matching Method 5's $\epsilon=0.1$ root scale) and Method 5 Token-Level JitRL (**98.49%**, `10,099/10,254`, `95.62%` hard, `86.98%` non-majority at $\tau=0.02, \beta=10.0, \epsilon=0.1$) outperform `LoRA + CC-CEDICT` (`98.31%`, `84.52%` non-majority) with zero fine-tuning and come within **4–5 queries** of `LoRA + base` (`98.54%`) while beating `LoRA + base` by **+1.35 to +1.47 pp** on `non-majority`. At matched $\beta$, Method 4 and Method 5 deliver virtually identical accuracy (1 query apart), while Method 5's single-prefill KV-cached decoding cuts latency by **1.84×** (`223.7s` vs. `411.8s`, faster than `LoRA + CC-CEDICT`'s `231.2s`) and generalizes without candidate masking.
 3. **Unconstrained full-vocabulary Token-Level JitRL matches constrained decoding bit-for-bit on `test`.** At the dev-selected $\tau=0.02, \beta=10.0, \epsilon=0.1$, constrained, unconstrained `cedict_union_train`, and unconstrained `train_only` all achieve **98.49%** (`10,099/10,254`) with **0 invalid outputs** and **0 off-trie step-0 exits** (including on `train_only`, where 5 `test` queries have gold readings absent from `train`, 0/5 recovered).
 4. **Target-token retrieval advantage holds on `test`.** Standalone `MacBERT (target)` beats `Qwen3-Embedding-0.6B` by **+1.74 pp** overall `hit@1` (**98.19%** vs. `96.45%`) and **+8.97 pp** `non-majority` `hit@1` (**86.49%** vs. `77.52%`), translating to a **+1.08 pp** end-to-end RAG gain (`96.99%` vs. `95.91%`).
